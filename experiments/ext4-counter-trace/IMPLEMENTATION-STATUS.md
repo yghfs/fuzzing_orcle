@@ -55,6 +55,16 @@ checker，补丁中不含任何错误注入。0001 重导出后 `--write-invento
 [SECOND-CHAIN.md](SECOND-CHAIN.md) 重跑。当前 `results/` 只保留内核 #10 的
 `smoke-2wcDOtL9/`。
 
+同日晚修正 `ext4_checker_mb_buddy_snapshot()` 的空闲位计数：原先按
+`ext4_count_free(bd_bitmap, max / 8)` 取字节数，而 `max`（`ext4_num_clusters_in_group`）
+很少是 8 的倍数，整数除法丢掉该组最后一个不满字节里的空闲位。1 KiB 块镜像上
+`max=255` 只数 31 字节、漏 7 位，使模型与 `grp->bb_free` 无故不一致，**无注入的对照组**
+就报 `model_mb_buddy_free_violations`。改为与上游 `ext4_count_free_clusters()` 相同的
+`EXT4_CLUSTERS_PER_GROUP(sb) / 8` 约定。4 KiB 块几何的 `max` 整除，既有 18 例矩阵和
+`-v5*` 归档结论不受影响。0001 重导出后 `--write-inventory`、`build.sh --normal`（内核 #13）
+与 `--bind-build` 再次通过，`run-smoke.sh` 仍报 `counter_trace_smoke=passed`、
+`failures=[]`，四种文件系统的 `model_mb_buddy_free_violations=0`。
+
 最终漏洞结论维护在 [漏洞总表](../../BUG-INVENTORY.md)，
 fast-commit 目录计数的唯一分析见 [finding report](FAST-COMMIT-DIR-COUNT-FINDING.md)。
 

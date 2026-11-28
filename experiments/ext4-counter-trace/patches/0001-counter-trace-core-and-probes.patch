@@ -7062,7 +7062,7 @@
  	mb_free_blocks(NULL, &e4b, entry->efd_start_cluster, entry->efd_count);
  
  	/*
-@@ -3904,6 +3919,114 @@
+@@ -3904,6 +3919,115 @@
  	mb_debug(sb, "freed %d blocks in 1 structures\n", count);
  }
  
@@ -7156,7 +7156,8 @@
 +			continue;
 +		}
 +		ext4_lock_group(sb, group);
-+		bitmap_free = ext4_count_free(e4b.bd_bitmap, max / 8);
++		bitmap_free = ext4_count_free(e4b.bd_bitmap,
++					      EXT4_CLUSTERS_PER_GROUP(sb) / 8);
 +		buddy_free = grp->bb_free;
 +		ext4_unlock_group(sb, group);
 +		ext4_mb_unload_buddy(&e4b);
@@ -7177,7 +7178,7 @@
  /*
   * This function is called by the jbd2 layer once the commit has finished,
   * so we know we can free the blocks that were released with that commit.
-@@ -3983,10 +4106,14 @@
+@@ -3983,10 +4107,14 @@
  {
  	struct ext4_sb_info *sbi = EXT4_SB(sb);
  	struct buffer_head *bitmap_bh = NULL;
@@ -7193,7 +7194,7 @@
  
  	KUNIT_STATIC_STUB_REDIRECT(ext4_mb_mark_context,
  				   handle, sb, state, group, blkoff, len,
-@@ -3994,9 +4121,10 @@
+@@ -3994,9 +4122,10 @@
  
  	if (ret_changed)
  		*ret_changed = 0;
@@ -7205,7 +7206,7 @@
  
  	if (handle) {
  		BUFFER_TRACE(bitmap_bh, "getting write access");
-@@ -4019,12 +4147,22 @@
+@@ -4019,12 +4148,22 @@
  			goto out_err;
  	}
  
@@ -7231,7 +7232,7 @@
  	}
  
  	if (flags & EXT4_MB_BITMAP_MARKED_CHECK) {
-@@ -4035,16 +4173,38 @@
+@@ -4035,16 +4174,38 @@
  				already++;
  		changed = len - already;
  	}
@@ -7272,7 +7273,7 @@
  
  	ext4_block_bitmap_csum_set(sb, gdp, bitmap_bh);
  	ext4_group_desc_csum_set(sb, group, gdp);
-@@ -4062,6 +4222,7 @@
+@@ -4062,6 +4223,7 @@
  		else
  			atomic64_add(changed, &fg->free_clusters);
  	}
@@ -7280,7 +7281,7 @@
  
  	err = ext4_handle_dirty_metadata(handle, NULL, bitmap_bh);
  	if (err)
-@@ -4074,9 +4235,20 @@
+@@ -4074,9 +4236,20 @@
  		sync_dirty_buffer(bitmap_bh);
  		sync_dirty_buffer(gdp_bh);
  	}
@@ -7302,7 +7303,7 @@
  	return err;
  }
  
-@@ -4095,6 +4267,7 @@
+@@ -4095,6 +4268,7 @@
  	int err, len;
  	int flags = 0;
  	ext4_grpblk_t changed;
@@ -7310,7 +7311,7 @@
  
  	BUG_ON(ac->ac_status != AC_STATUS_FOUND);
  	BUG_ON(ac->ac_b_ex.fe_len <= 0);
-@@ -4105,6 +4278,7 @@
+@@ -4105,6 +4279,7 @@
  	gdp = ext4_get_group_desc(sb, ac->ac_b_ex.fe_group, NULL);
  	if (!gdp)
  		return -EIO;
@@ -7318,7 +7319,7 @@
  	ext4_debug("using block group %u(%d)\n", ac->ac_b_ex.fe_group,
  			ext4_free_group_clusters(sb, gdp));
  
-@@ -4124,6 +4298,7 @@
+@@ -4124,6 +4299,7 @@
  					   0, NULL);
  		if (!err)
  			err = -EFSCORRUPTED;
@@ -7326,7 +7327,7 @@
  		return err;
  	}
  
-@@ -4134,13 +4309,22 @@
+@@ -4134,13 +4310,22 @@
  				   ac->ac_b_ex.fe_start, ac->ac_b_ex.fe_len,
  				   flags, &changed);
  
@@ -7351,7 +7352,7 @@
  	/*
  	 * Now reduce the dirty block count also. Should not go negative
  	 */
-@@ -4149,6 +4333,7 @@
+@@ -4149,6 +4334,7 @@
  		percpu_counter_sub(&sbi->s_dirtyclusters_counter,
  				   reserv_clstrs);
  
@@ -7359,7 +7360,7 @@
  	return err;
  }
  
-@@ -4164,6 +4349,15 @@
+@@ -4164,6 +4350,15 @@
  	ext4_grpblk_t blkoff;
  	int err = 0;
  	unsigned int clen, thisgrp_len;
@@ -7375,7 +7376,7 @@
  
  	while (len > 0) {
  		ext4_get_group_no_and_offset(sb, block, &group, &blkoff);
-@@ -4194,11 +4388,28 @@
+@@ -4194,11 +4389,28 @@
  					   NULL);
  		if (err)
  			break;
@@ -7404,7 +7405,7 @@
  }
  
  /*
-@@ -6351,6 +6562,7 @@
+@@ -6351,6 +6563,7 @@
  		}
  	}
  
@@ -7412,7 +7413,7 @@
  	rb_link_node(new_node, parent, n);
  	rb_insert_color(new_node, &db->bb_free_root);
  
-@@ -6373,6 +6585,7 @@
+@@ -6373,6 +6586,7 @@
  	list_add_tail(&new_entry->efd_list, &sbi->s_freed_data_list[new_entry->efd_tid & 1]);
  	sbi->s_mb_free_pending += clusters;
  	spin_unlock(&sbi->s_md_lock);
@@ -7420,7 +7421,7 @@
  }
  
  static void ext4_free_blocks_simple(struct inode *inode, ext4_fsblk_t block,
-@@ -6413,8 +6626,10 @@
+@@ -6413,8 +6627,10 @@
  	int err = 0;
  	int mark_flags = 0;
  	ext4_grpblk_t changed;
@@ -7431,7 +7432,7 @@
  
  	if (!(flags & EXT4_FREE_BLOCKS_VALIDATED) &&
  	    !ext4_inode_block_valid(inode, block, count)) {
-@@ -6430,8 +6645,10 @@
+@@ -6430,8 +6646,10 @@
  	ext4_get_group_no_and_offset(sb, block, &block_group, &bit);
  
  	grp = ext4_get_group_info(sb, block_group);
@@ -7443,7 +7444,7 @@
  
  	/*
  	 * Check to see if we are freeing blocks across a group
-@@ -6531,8 +6748,14 @@
+@@ -6531,8 +6749,14 @@
  	if (!(flags & EXT4_FREE_BLOCKS_RERESERVE_CLUSTER)) {
  		if (!(flags & EXT4_FREE_BLOCKS_NO_QUOT_UPDATE))
  			dquot_free_block(inode, EXT4_C2B(sbi, count_clusters));
@@ -7460,7 +7461,7 @@
  	}
  
  	if (overflow && !err) {
-@@ -6548,6 +6771,7 @@
+@@ -6548,6 +6772,7 @@
  	ext4_mb_unload_buddy(&e4b);
  error_out:
  	ext4_std_error(sb, err);
@@ -7468,7 +7469,7 @@
  }
  
  /**
-@@ -6673,11 +6897,14 @@
+@@ -6673,11 +6898,14 @@
  	ext4_fsblk_t last_cluster = EXT4_B2C(sbi, block + count - 1);
  	unsigned long cluster_count = last_cluster - first_cluster + 1;
  	ext4_grpblk_t changed;
@@ -7483,7 +7484,7 @@
  
  	ext4_get_group_no_and_offset(sb, block, &block_group, &bit);
  	/*
-@@ -6694,7 +6921,6 @@
+@@ -6694,7 +6922,6 @@
  	err = ext4_mb_load_buddy(sb, block_group, &e4b);
  	if (err)
  		goto error_out;
@@ -7491,7 +7492,7 @@
  	if (!ext4_sb_block_valid(sb, NULL, block, count)) {
  		ext4_error(sb, "Adding blocks in system zones - "
  			   "Block = %llu, count = %lu",
-@@ -6702,7 +6928,6 @@
+@@ -6702,7 +6929,6 @@
  		err = -EINVAL;
  		goto error_clean;
  	}
@@ -7499,7 +7500,7 @@
  	err = ext4_mb_mark_context(handle, sb, false, block_group, bit,
  				   cluster_count, EXT4_MB_BITMAP_MARKED_CHECK,
  				   &changed);
-@@ -6715,13 +6940,18 @@
+@@ -6715,13 +6941,18 @@
  	ext4_lock_group(sb, block_group);
  	mb_free_blocks(NULL, &e4b, bit, cluster_count);
  	ext4_unlock_group(sb, block_group);

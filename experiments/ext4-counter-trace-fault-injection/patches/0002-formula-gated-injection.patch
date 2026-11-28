@@ -2149,7 +2149,7 @@
  	if (sbi->s_locality_groups == NULL) {
  		ret = -ENOMEM;
  		goto out;
-@@ -4236,6 +4230,7 @@
+@@ -4237,6 +4231,7 @@
  		sync_dirty_buffer(bitmap_bh);
  		sync_dirty_buffer(gdp_bh);
  	}
@@ -2157,7 +2157,7 @@
  out_err:
  	brelse(bitmap_bh);
  	if (transitioned)
-@@ -5836,7 +5831,7 @@
+@@ -5837,7 +5832,7 @@
  	struct ext4_prealloc_space *pa;
  
  	BUG_ON(ext4_pspace_cachep == NULL);
@@ -2166,7 +2166,7 @@
  	if (!pa)
  		return -ENOMEM;
  	atomic_set(&pa->pa_count, 1);
-@@ -6406,7 +6401,7 @@
+@@ -6407,7 +6402,7 @@
  		}
  	}
  
@@ -2175,7 +2175,7 @@
  	if (!ac) {
  		ar->len = 0;
  		*errp = -ENOMEM;
-@@ -6922,6 +6917,7 @@
+@@ -6923,6 +6918,7 @@
  	err = ext4_mb_load_buddy(sb, block_group, &e4b);
  	if (err)
  		goto error_out;
@@ -2183,7 +2183,7 @@
  	if (!ext4_sb_block_valid(sb, NULL, block, count)) {
  		ext4_error(sb, "Adding blocks in system zones - "
  			   "Block = %llu, count = %lu",
-@@ -6929,6 +6925,7 @@
+@@ -6930,6 +6926,7 @@
  		err = -EINVAL;
  		goto error_clean;
  	}

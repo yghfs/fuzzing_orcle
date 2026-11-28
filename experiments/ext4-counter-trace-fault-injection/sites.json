@@ -3,8 +3,8 @@
   "kernel_version": "6.12.1",
   "mode": "observe_only",
   "review_csv_sha256": "8e68ed6bdc631a10221ef430f68bd175b52b82dfbbbdfd00d7d48891a1c3bbcf",
-  "base_patch_sha256": "06ec87210bed027ff35eaac3757a6405c68d801a0607cabbf2c59fdc5ab3523d",
-  "patch_sha256": "06f71c1f34a55c3cc55f4b8dd78eb7ecfd067a5809888f16f82010eaba2bdb99",
+  "base_patch_sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
+  "patch_sha256": "2f2d801ee1ca62ed4cd1e91f689550c2b156dd985fec4fbc1101eead7eaca0ae",
   "replay_verified": true,
   "inputs": {
     "scripts/instrument-sites.py": "4b53ddd50d5e63739119e459e7028a1788ccca634059485922c3a2a3b0c10dcb",
@@ -159,8 +159,8 @@
     },
     {
       "path": "fs/ext4/mballoc.c",
-      "baseline_sha256": "74920e849f6a4e086c33bea9f8c30d4a94742e3edc853b7e8bf2601e15943674",
-      "instrumented_sha256": "55c11e281883798a41e1374940f031b985352a8038cecb7c72807362d28e4a8c"
+      "baseline_sha256": "09849f55a6ed28965b9ee906c0572b443cc67a5e30e772f201642204dd6ca196",
+      "instrumented_sha256": "17f438444f0bfebaa4313179cd33c0d9eaf53b0d7b1623d7499e2c4ec5394c85"
     },
     {
       "path": "fs/ext4/mmp.c",
@@ -2988,10 +2988,10 @@
       "source_spelling": "kmem_cache_zalloc",
       "source_expression": "kmem_cache_zalloc(ext4_ac_cachep, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 6408,
+      "mapped_line": 6409,
       "translation_unit_id": 17,
       "runtime_selector": "330",
-      "instrumented_line": 6409
+      "instrumented_line": 6410
     },
     {
       "site_id": 333,
@@ -3006,10 +3006,10 @@
       "source_spelling": "kmem_cache_zalloc",
       "source_expression": "kmem_cache_zalloc(ext4_pspace_cachep, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 5838,
+      "mapped_line": 5839,
       "translation_unit_id": 17,
       "runtime_selector": "333",
-      "instrumented_line": 5839
+      "instrumented_line": 5840
     },
     {
       "site_id": 337,

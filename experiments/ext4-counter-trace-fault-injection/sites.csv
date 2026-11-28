@@ -151,8 +151,8 @@ site_id,translation_unit,source,line,column,caller,callee,source_spelling,mapped
 321,fs/ext4/mballoc.c,fs/ext4/mballoc.c,3714,27,ext4_mb_init,pcpu_alloc_noprof,alloc_percpu,3716,3717,321,high
 322,fs/ext4/mballoc.c,fs/ext4/mballoc.c,3525,11,ext4_groupinfo_create_slab,__kmem_cache_create,kmem_cache_create,3525,3526,322,high
 323,fs/ext4/mballoc.c,fs/ext4/mballoc.c,3417,23,ext4_mb_init_backend,new_inode,new_inode,3417,3418,323,high
-330,fs/ext4/mballoc.c,fs/ext4/mballoc.c,6197,7,ext4_mb_new_blocks,kmem_cache_alloc_noprof,kmem_cache_zalloc,6408,6409,330,high
-333,fs/ext4/mballoc.c,fs/ext4/mballoc.c,5627,7,ext4_mb_pa_alloc,kmem_cache_alloc_noprof,kmem_cache_zalloc,5838,5839,333,high
+330,fs/ext4/mballoc.c,fs/ext4/mballoc.c,6197,7,ext4_mb_new_blocks,kmem_cache_alloc_noprof,kmem_cache_zalloc,6409,6410,330,high
+333,fs/ext4/mballoc.c,fs/ext4/mballoc.c,5627,7,ext4_mb_pa_alloc,kmem_cache_alloc_noprof,kmem_cache_zalloc,5839,5840,333,high
 337,fs/ext4/mballoc.c,fs/ext4/mballoc.c,1310,8,ext4_mb_init_cache,kzalloc_noprof,kzalloc,1310,1311,337,high
 338,fs/ext4/mballoc.c,fs/ext4/mballoc.c,1367,8,ext4_mb_init_cache,buffer_verified,buffer_verified,1367,1368,338,high
 353,fs/ext4/mmp.c,fs/ext4/mmp.c,53,6,write_mmp_block_thawed,buffer_uptodate,buffer_uptodate,53,54,353,high

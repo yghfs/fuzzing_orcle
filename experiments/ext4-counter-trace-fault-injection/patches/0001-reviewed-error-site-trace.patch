@@ -1936,7 +1936,7 @@
  	if (sbi->s_locality_groups == NULL) {
  		ret = -ENOMEM;
  		goto out;
-@@ -5835,7 +5836,7 @@
+@@ -5836,7 +5837,7 @@
  	struct ext4_prealloc_space *pa;
  
  	BUG_ON(ext4_pspace_cachep == NULL);
@@ -1945,7 +1945,7 @@
  	if (!pa)
  		return -ENOMEM;
  	atomic_set(&pa->pa_count, 1);
-@@ -6405,7 +6406,7 @@
+@@ -6406,7 +6407,7 @@
  		}
  	}
  

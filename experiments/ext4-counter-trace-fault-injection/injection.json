@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "mode": "formula_gated_program_injection",
-  "base_sites_sha256": "a6f750adb048df98d5823d2a6046ed69a0e978d99c4bfaf73744932b35c2c308",
-  "patch_sha256": "bd95cd4c27ef3b6c4af02610c897f46cea0d47635109c1c6033d87daf1df47af",
+  "base_sites_sha256": "3cb288981469effc1075649f484f25d2b61adb7c07815c33af651c83cf14f023",
+  "patch_sha256": "d5b48beec374cbe1c4fd2fdbf800438ebf284d22d2eb7d09bcd7407d562565cc",
   "replay_verified": true,
   "inputs": {
     "scripts/configure-injection.py": "eb1d49aef14d131940be66730db5e4ce5b26204c2188657a59f602a255dab4ec",
@@ -129,8 +129,8 @@
     },
     {
       "path": "fs/ext4/mballoc.c",
-      "before": "55c11e281883798a41e1374940f031b985352a8038cecb7c72807362d28e4a8c",
-      "after": "54833a5782d48b71a16746b6e79ff51792b2b6816482ab120c738d9c7d2a3600"
+      "before": "17f438444f0bfebaa4313179cd33c0d9eaf53b0d7b1623d7499e2c4ec5394c85",
+      "after": "7eb9aa694777327763fe0affe00c9e93ee1d5b9c5d0b29d497186dc8642c90ed"
     },
     {
       "path": "fs/ext4/migrate.c",

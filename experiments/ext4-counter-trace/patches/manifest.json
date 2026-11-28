@@ -1,6 +1,6 @@
 {
   "patch": "0001-counter-trace-core-and-probes.patch",
-  "sha256": "06ec87210bed027ff35eaac3757a6405c68d801a0607cabbf2c59fdc5ab3523d",
+  "sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
   "replay_verified": true,
   "files": [
     {
@@ -111,7 +111,7 @@
     {
       "path": "fs/ext4/mballoc.c",
       "before_sha256": "abb18c4a4a41e7cd4b159e90736d0ccf31f39556f6468a5138e755793ca37c08",
-      "after_sha256": "74920e849f6a4e086c33bea9f8c30d4a94742e3edc853b7e8bf2601e15943674"
+      "after_sha256": "09849f55a6ed28965b9ee906c0572b443cc67a5e30e772f201642204dd6ca196"
     },
     {
       "path": "fs/ext4/migrate.c",

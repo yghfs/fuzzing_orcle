@@ -195,7 +195,9 @@ unlink 提前预留 inode 写权限、inline-data 长度修复、orphan-file 新
 - [source-audit.json](build/linux-error-site-trace/source-audit.json) 与内核、配置及补丁
   一起绑定；启动 campaign 会重新核对整个开发树，并将该报告复制到结果目录。
 
-本轮最终构建的 SHA256：
+本轮最终构建的 SHA256（历史记录，对应 `results/campaign-sqb1tzw4/` 归档的 bzImage；
+本机重跑 `build.sh` 会因 bzImage 内嵌构建时间戳而产生不同的哈希，当前产物以
+`build/linux-error-site-trace/build-binding.json` 为准）：
 
 | 产物 | SHA256 |
 | --- | --- |
