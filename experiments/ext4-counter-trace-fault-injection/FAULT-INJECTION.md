@@ -31,6 +31,14 @@ F 之后真正执行的其他 enter 才能合格。每个 syscall 仍单独记�
 保存到 [injection.json](injection.json)：229 条支持注入，36 条只观测。
 `buffer_uptodate` 属对象状态谓词，策略是把检查所读的标志清掉
 （`clear_buffer_uptodate(bh)`，与上游 `ext4_simulate_fail_bh()` 同构），而不是伪造返回 0。
+该策略只对**内容已经在盘上**的 buffer 生效，守卫是
+`!buffer_dirty(bh) && !buffer_jbddirty(bh)`。脏 buffer 仍持有尚未落盘的唯一副本，清掉
+`BH_Uptodate` 会让后续读把页替换成较旧的盘上内容，待写更新随后被提交/checkpoint 覆盖；
+而块层错误无法让这样一条脏且仍被 journal 钉住的 buffer 失效。上游
+`ext4_simulate_fail_bh()` 也只用在刚刚读完的 buffer 上。脏或日志脏 buffer 上的计划因此
+记为 `blocked`；写侧检查（`ext4_handle_dirty_metadata`、`ext4_commit_super` 等）只有在
+同步写已经完成、buffer 不再是脏状态时才可注入，其"写失败"信号本身应由
+`buffer_write_io_error` 建模，目前仍只观测。
 
 最终被测代码保留官方 Linux 6.12.1 的错误处理语义。`0002` 同时撤销基础补丁中
 与插桩无关的修复和额外校验，具体恢复项与全树哈希检查见 [源码基线](SOURCE-BASELINE.md)。

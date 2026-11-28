@@ -23,6 +23,11 @@
   [injection.json](injection.json) 逐条记录具体策略。
   其中 `buffer_uptodate` 是**对象状态**谓词：注入方式是清掉检查所读的那个标志
   （`clear_buffer_uptodate(bh)`，与上游 `ext4_simulate_fail_bh()` 同构），而不是伪造返回值。
+  该注入带状态守卫 `!buffer_dirty(bh) && !buffer_jbddirty(bh)`：只对内容已落盘的 buffer 生效，
+  避免把仍持有未提交目录项/元数据的脏块强制失效——那会让后续读回滚到旧盘内容，不是块层能
+  产生的状态。脏/日志脏检查点的计划因此记为 `blocked`；写侧检查只有在同步写完成、buffer
+  已不再脏（如 `sync_dirty_buffer()` 之后）时才注入，其"写失败"信号本身属于
+  `buffer_write_io_error`，仍只观测。
   `buffer_write_io_error` / `bh2jh` / `buffer_verified` 没有等价的单标志突变，仍只观测。
 - 每个新输入先无故障执行；按实际合格点翻转故障位，继续探索组合故障及错误路径中新出现的点。
   用实际联合轨迹去重，区分计划、实际注入、被阻止和未命中。

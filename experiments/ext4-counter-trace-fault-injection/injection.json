@@ -2,10 +2,10 @@
   "schema": 1,
   "mode": "formula_gated_program_injection",
   "base_sites_sha256": "a6f750adb048df98d5823d2a6046ed69a0e978d99c4bfaf73744932b35c2c308",
-  "patch_sha256": "d79ef1989f47bcc5160696bbb1c4b82f1ca839c93ea96322247ed368cd852fba",
+  "patch_sha256": "bd95cd4c27ef3b6c4af02610c897f46cea0d47635109c1c6033d87daf1df47af",
   "replay_verified": true,
   "inputs": {
-    "scripts/configure-injection.py": "07dd3ac4146725a8aeffc679a2d955d1943357e5cca2873e2c2a148ccc5b75e5",
+    "scripts/configure-injection.py": "eb1d49aef14d131940be66730db5e4ce5b26204c2188657a59f602a255dab4ec",
     "scripts/efi_source_audit.py": "a3cbd7509ea5708c925370d60a2fe3c4c699dac6ba2f2b714dff8b91374600df",
     "instrumentation/ext4_efi.h": "acd610ed8cade9b7f4556104a1c1fac4bfc107c7df53eb806683f0d047348c00",
     "instrumentation/ext4_efi_event.h": "16e2f1221032620e501dcfe120d5f392e5131c3d59fe3a5d6e57ded2c9a68641",
@@ -35,7 +35,7 @@
     {
       "path": "fs/ext4/balloc.c",
       "before": "b13f304ba12ee4e3ba546c5a01a29153e6113d10f8d1b9a917c5f9056c0b8d42",
-      "after": "39c5e6ac882ac9df6da6578190ed84eb9492808f589b6d83441591e5b3af8e79"
+      "after": "2e7345282908abaebc459c02210894d7d7b2f884c2cc6a7ca91da2573cf409c0"
     },
     {
       "path": "fs/ext4/block_validity.c",
@@ -65,7 +65,7 @@
     {
       "path": "fs/ext4/ext4_jbd2.c",
       "before": "bf69d8a4c88f3d577a5795abeaf404a8aa15be3a954b23e29a85f56d57135e25",
-      "after": "575b5b22784de67b99b171141510abe5aef77bbf42113dc237e2dc0b518f2f58"
+      "after": "395a8902f9c954a7ca753df9aee7ea75208dcdaa51f9d0b909376643343db8ad"
     },
     {
       "path": "fs/ext4/ext4_jbd2.h",
@@ -105,7 +105,7 @@
     {
       "path": "fs/ext4/ialloc.c",
       "before": "2c9cce902417a3572f6be3623c6da2aaea9309910808d2d9ac8f6f01deb0c839",
-      "after": "7f0dfa3a5a737af45da9b0f17da2582541190a0a29e4bfbab3910982ba9e917e"
+      "after": "35c40b2f5746f944d82f18ee6a7ab9950278422ebad940a12f1f4f0f8d482929"
     },
     {
       "path": "fs/ext4/indirect.c",
@@ -120,12 +120,12 @@
     {
       "path": "fs/ext4/inode.c",
       "before": "25bfe3b1e74183e3c69f902988a8f78aff929ba449da61f7fc3ec8648f2a03f2",
-      "after": "581dfca9d28af3a0d8bb11258ac6241d308785297d0a0d7db631fafe8a44f9ec"
+      "after": "72e30511ce9386d9c3c059f908da46a8c7860b4e12d67a8309940b05dc50ac76"
     },
     {
       "path": "fs/ext4/ioctl.c",
       "before": "f29e918ab4573b7deb99fddf91af5f629779fb882f4c8303c15da65653b1661c",
-      "after": "e0d21087f063591fb7ebc6a6c68447ec28b9695569b951cd31f276733c0a8132"
+      "after": "8eefedb536977a93fca40abdc5600f7da316d6347e63e0e7699bb42f99c65e60"
     },
     {
       "path": "fs/ext4/mballoc.c",
@@ -140,17 +140,17 @@
     {
       "path": "fs/ext4/mmp.c",
       "before": "6b656bedd06b33a203549b5e5fd7abc184cb8208e5a237f3df244424a829a04b",
-      "after": "58afb3c1a39c29b1d5eec52bc352e1b54ba26626cfcd28b0e19c4e6cc6365466"
+      "after": "e18877db31a7d3d056e936a78011fcfd7094eb14f73c0b028467262469617636"
     },
     {
       "path": "fs/ext4/move_extent.c",
       "before": "ffd0f856408532801c282324ffe4f5e3c768b8046c2f8241c2ad56e82ebdb312",
-      "after": "b92389c6a6cd2ffcc897909f0c34296721edc5e6f0477acfeb1b25f4aab4eef8"
+      "after": "d4ce9662cd4a7886c805dfb5ff1830d90f5f97e8a8de3e6aea04d5687ed5e7aa"
     },
     {
       "path": "fs/ext4/namei.c",
       "before": "7d5a98ddd9f8c9d008503bb754418b9579415e3fe3712293aaf20cbd68cf8dfd",
-      "after": "efe0a9cb2baf3b73561e293564b05b8bbab496acb22840e08809327cabe8ebfe"
+      "after": "37efb546d890ce39e6b17da2eb30f56a20bf8bd1ed098d163a4413c0533acd13"
     },
     {
       "path": "fs/ext4/orphan.c",
@@ -175,7 +175,7 @@
     {
       "path": "fs/ext4/super.c",
       "before": "2b7e6fdba16447981f59c83146db91591b0a57c43e13bd98c917f6a5c5818dbc",
-      "after": "74d70f21c309dae6e57c1384f4d710cf324f4302d0a090a296b601f170f65a3f"
+      "after": "4aa5b14e0e629ca7305fe7212eaa521a39fb6ceed2147d41bdce38ccc0fd6084"
     },
     {
       "path": "fs/ext4/sysfs.c",
@@ -269,9 +269,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 21,
@@ -377,9 +377,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 42,
@@ -818,9 +818,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 147,
@@ -989,18 +989,18 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 200,
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 209,
@@ -1025,9 +1025,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 217,
@@ -1043,9 +1043,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 221,
@@ -1502,9 +1502,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 315,
@@ -1628,18 +1628,18 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 362,
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 371,
@@ -1763,9 +1763,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 390,
@@ -1988,9 +1988,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 453,
@@ -2060,9 +2060,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 477,
@@ -2195,9 +2195,9 @@
       "callee": "buffer_uptodate",
       "supported": true,
       "failure": "0",
-      "guard": "true",
+      "guard": "!buffer_dirty(__efi_a0) && !buffer_jbddirty(__efi_a0)",
       "cleanup": "clear_buffer_uptodate(__efi_a0)",
-      "reason": "object_state_mutation_matches_upstream_ext4_simulate_fail_bh"
+      "reason": "object_state_mutation_only_for_a_buffer_already_on_disk"
     },
     {
       "site_id": 497,

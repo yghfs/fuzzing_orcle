@@ -1,6 +1,6 @@
 # 联合实验验证记录
 
-以下记录 2026-11-25 至 26 日的观测层和公式门控故障注入验证结论。按用户要求，
+以下记录 2026-11-25 至 28 日的观测层、公式门控故障注入与注入保真度验证结论。按用户要求，
 本实验 `results/` 下的历史运行目录已清空；下列历史统计保留为文字记录，原始 trace、报告和镜像不再随仓库保存。
 后续运行会重新生成独立的 campaign 目录。当前功能说明见 [README](README.md)。
 
@@ -315,3 +315,41 @@ checker 判定逻辑只有一份实现。call site 不共享：基座补丁在 `
 
 证据目录命名说明：`-v5` 是模型搬迁后的整轮存档，其中 `-v5b` 是 `#41`/rename `#216 hit=1`，
 `-v5c` 是 rename `#41`，`-v5n` 是三个负例。所有批次都在同一内核 `daf95429…` 上完成。
+
+## 注入保真度：`buffer_uptodate` 只对已在盘上的 buffer 生效（2026-11-28）
+
+`campaign-3827vd75` 结束时的 `e2fsck -fn` 报"未被连接的目录 inode"（未被连接的目录 inode 12、
+Links=4、引用计数 2 应为 1），而运行期 checker 无 violation。三格对照证明这是注入本身造出的
+状态，不是内核缺陷：在**脏且仍被 journal 钉住**的目录块上清 `BH_Uptodate`（站点 `#386`，
+`__ext4_find_entry` 的读完成检查），随后同一块被重新读取，页被替换成较旧的盘上内容，待提交的
+`mkdir` 目录项随 checkpoint 丢失，子 inode 仍保持 `nlink=2`。
+
+| 对照 | 注入 | 重读该块 | rmdir | e2fsck |
+| --- | --- | --- | --- | ---: |
+| A2 | `#386` `call=1 occurrence=1`，`injected` | 是 | EIO(5) | 4 |
+| C | 同上，不重读 | 否 | EIO(5) | 0 |
+| B | `#386` `call=1 occurrence=3`（目标目录项已 checkpoint） | 是 | EIO(5) | 0 |
+
+块层错误无法让一条脏且仍被 journal 钉住的 buffer 失效；上游 `ext4_simulate_fail_bh()` 也只在
+刚读完的 buffer 上使用。因此 [configure-injection.py](scripts/configure-injection.py) 对全部
+14 个 `buffer_uptodate` 站点统一加运行期守卫 `!buffer_dirty(bh) && !buffer_jbddirty(bh)`：
+buffer 仍持有未落盘内容时计划记为 `blocked`，不清标志；内容已经落盘（读完成，或同步写已返回，
+如 `sync_dirty_buffer()` 之后）时行为与之前一致。[injection.json](injection.json) 逐条记录该
+`guard` 和 `reason=object_state_mutation_only_for_a_buffer_already_on_disk`，
+229 条可注入 / 36 条只观测的计数不变；`0002` 补丁只改了这 14 条守卫表达式。
+
+守卫后内核 md5 `225233fb233a5b9135291584cf60703a` 上的 A/B 回归（同一二进制、同一站点、
+同一上下文 `6652081758307318381`）：
+
+| 变体 | 目标 buffer | 计划 | 结果 | e2fsck |
+| --- | --- | --- | --- | ---: |
+| A：`mkdir`→`rmdir`，rmdir 查找到未 checkpoint 的目录块 | 脏、journal 钉住 | `1 386 1 …` | `allowed=0`，`status=blocked`，rmdir 返回 0 | 0 |
+| B：目标目录项已 checkpoint，rmdir 冷读该块 | 干净 | `1 386 3 …` | `status=injected`，rmdir EIO(5)，条目仍在 | 0 |
+
+完整源码审计仍为 `86,630` 个普通文件、`37` 个插桩差异、`12` 个新增文件。
+
+同一个新内核上重跑了 18 例矩阵（新存档 `-v5g*`，原 `-v5*` 不动）：18/18 与 `-v5` 的
+`(case, carrier, site, occurrence, 故障/对照 e2fsck, violations, reproduced, fault_syscall)`
+逐项相同，只有栈指纹 `context` 随重建变化。`#216`（读完成，buffer 干净）与 `#41`
+（`-o sync` 下 `sync_dirty_buffer()` 已返回，buffer 干净）的计划在 `session.txt` 中仍是
+`status=injected`，三个负例仍全静默，故写入侧与读完成侧的既有覆盖都没有被守卫削弱。

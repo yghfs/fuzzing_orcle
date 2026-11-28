@@ -89,6 +89,21 @@ def policy(site):
         value = '0'
         cleanup = f'{STATE_MUTATORS[name]}({a[0]})'
         reason = 'object_state_mutation_matches_upstream_ext4_simulate_fail_bh'
+        if name == 'buffer_uptodate':
+            # Upstream applies ext4_simulate_fail_bh() only to a buffer it just
+            # read, i.e. one whose page already matches the device. A dirty or
+            # journal-dirty buffer still holds the only copy of an update that
+            # has not reached the disk; clearing BH_Uptodate there lets the next
+            # read replace the page with the older on-disk copy, and the pending
+            # update is then checkpointed away. No block layer event can
+            # invalidate such a buffer, so the flag may only be cleared where
+            # the buffer content is already durable. Read completion and the
+            # post-write checks (after sync_dirty_buffer/submit_bh) satisfy
+            # this; a write check that still sees a dirty, journal-dirty buffer
+            # stays unmodified and is reported blocked. A real failed write is
+            # signalled by BH_Write_EIO, which stays observe-only.
+            guard = f'!buffer_dirty({a[0]}) && !buffer_jbddirty({a[0]})'
+            reason = 'object_state_mutation_only_for_a_buffer_already_on_disk'
     elif name in STATEFUL:
         value, guard, reason = '0', 'false', 'requires_stateful_failure_model'
     elif name in NULLS:
