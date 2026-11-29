@@ -13,7 +13,9 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT/'scripts'))
-from efi_feedback import trajectory, mutate, identity, plan_text, reconcile_session, result_class
+from efi_feedback import (trajectory, mutate, identity, plan_text, reconcile_session,
+                          result_class, invariant_delta, classify_blockers,
+                          snapshot_mismatches)
 from efi_program import runtime
 from efi_source_audit import apply_layer, audit_tree
 spec = importlib.util.spec_from_file_location('runner', PROJECT/'scripts/run-campaign.py')
@@ -111,6 +113,72 @@ class GateTests(unittest.TestCase):
         queue.append(pair)
         self.assertEqual(runner.next_plan(queue, 1), ((0, 1, 1, 42),))
         self.assertEqual(runner.next_plan(queue, 2), pair)
+
+    def test_model_counter_delta_is_attributed_to_the_round(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)
+            (folder/'invariant-before.txt').write_text(
+                'model_mkdir_atomicity_checks=5\nmodel_mkdir_atomicity_violations=0\n'
+                'violations_total=0\n')
+            (folder/'invariant-after.txt').write_text(
+                'model_mkdir_atomicity_checks=6\nmodel_mkdir_atomicity_violations=1\n'
+                'violations_total=1\nlast_violation=model=mkdir_atomicity\n')
+            total, delta = invariant_delta(folder)
+            self.assertEqual(delta, {'model_mkdir_atomicity_violations': 1})
+            self.assertEqual(total['violations_total'], 1)
+            # Counters that only moved in their check count are not violations.
+            (folder/'invariant-after.txt').write_text(
+                'model_mkdir_atomicity_checks=9\nmodel_mkdir_atomicity_violations=0\n'
+                'violations_total=0\n')
+            self.assertEqual(invariant_delta(folder)[1], {})
+            # A round without the samples stays silent instead of inventing one.
+            (folder/'invariant-after.txt').unlink()
+            self.assertEqual(invariant_delta(folder)[1], {})
+            # A violation class that was already non-zero before the round is
+            # the earlier injection's on-disk damage seen again by the scan, not
+            # a new defect; a class appearing for the first time is new.
+            (folder/'invariant-before.txt').write_text(
+                'model_directory_link_count_violations=6\n'
+                'model_mkdir_atomicity_violations=0\nviolations_total=6\n')
+            (folder/'invariant-after.txt').write_text(
+                'model_directory_link_count_violations=8\n'
+                'model_mkdir_atomicity_violations=1\nviolations_total=9\n')
+            self.assertEqual(invariant_delta(folder)[1],
+                             {'model_mkdir_atomicity_violations': 1})
+            # Without an actual injection this round cannot have caused one.
+            self.assertEqual(invariant_delta(folder, injected=False)[1], {})
+
+    def test_snapshot_mismatch_counts_only_a_growth(self):
+        valid = dict(valid=True, namespace_valid=True, relations_valid=True)
+        clean = dict(valid, observed_mismatches=0, namespace_mismatched=0, relations_mismatches=0)
+        damaged = dict(valid, observed_mismatches=1, namespace_mismatched=1, relations_mismatches=0)
+        # Damage an earlier injection left on disk is already in the before
+        # sample; repeating it is not this round's finding.
+        self.assertFalse(snapshot_mismatches(damaged) > snapshot_mismatches(damaged))
+        self.assertTrue(snapshot_mismatches(damaged) > snapshot_mismatches(clean))
+        self.assertEqual(snapshot_mismatches(clean), 0)
+        # An unusable snapshot contributes nothing either way.
+        blind = dict(valid=False, namespace_valid=False, relations_valid=False,
+                     observed_mismatches=5)
+        self.assertEqual(snapshot_mismatches(blind), 0)
+
+    def test_defect_blockers_do_not_mark_the_round_incomplete(self):
+        # A failed mkdir that published its dirent is reported through an
+        # unclosed derived gap; that is the finding, not a broken round.
+        issues, confirmed = classify_blockers(
+            ['target:unrecovered_final_gap', 'target:confirmed_mismatch'], False)
+        self.assertEqual(issues, [])
+        self.assertTrue(confirmed)
+        # Evidence failures still make the round unusable.
+        issues, confirmed = classify_blockers(
+            ['target:invalid_trace', 'target:no_valid_stable_confirmation'], False)
+        self.assertEqual(issues, ['checker:target:invalid_trace',
+                                  'checker:target:no_valid_stable_confirmation'])
+        self.assertFalse(confirmed)
+        # A blind snapshot excuses only the single-writer episode.
+        self.assertEqual(classify_blockers(['target:single_writer_unverified_episode'], True), ([], False))
+        self.assertEqual(classify_blockers(['target:single_writer_unverified_episode'], False),
+                         (['checker:target:single_writer_unverified_episode'], False))
 
 
 class ExpressionTests(unittest.TestCase):

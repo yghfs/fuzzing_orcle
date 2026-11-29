@@ -430,10 +430,20 @@ def boot_and_run(args, spec, geo, stage, plan, sector, iotype, run_dir):
             # group bitmaps back into the page cache, and a cached bitmap means
             # the syscall issues no I/O and never sees the injected EIO.
             guest.arm_fault(sector, iotype)
-        guest.ssh("sync; echo 1 > /proc/sys/vm/drop_caches")
+        if args.warm_cache:
+            # The fixture drops the cache itself before each target syscall;
+            # both drops are disabled so any site that still fires is proven
+            # independent of a cold inode-table read.
+            guest.ssh("sync")
+            (run_dir / "cache-policy.txt").write_text("warm (no drop_caches)\n")
+        else:
+            guest.ssh("sync; echo 1 > /proc/sys/vm/drop_caches")
+            (run_dir / "cache-policy.txt").write_text(
+                "cold (drop_caches before workload)\n")
         plan_env = "EFI_PLAN=/tmp/plan.txt" if plan else "EFI_PLAN="
+        skip = " EFI_SKIP_PRIME=1" if args.warm_cache else ""
         argv = " ".join(str(v) for v in spec["argv"])
-        guest.ssh(f"cd /mnt/p; EFI_RUN_ID=1 {plan_env} EFI_RESULT=/tmp/session.txt "
+        guest.ssh(f"cd /mnt/p; EFI_RUN_ID=1 {plan_env} EFI_RESULT=/tmp/session.txt{skip} "
                   f"/tmp/fixture {spec['mode']} /mnt/p {argv} > /tmp/workload.txt 2>&1; "
                   f"echo $? > /tmp/rc.txt", check=False)
         guest.snapshot(run_dir / "snapshot-after.json")
@@ -491,6 +501,15 @@ def count_io_errors(path):
         return None
 
 
+def count_kernel_errors(path):
+    """EXT4-fs error reports, i.e. the fs was marked EXT4_ERROR_FS."""
+    try:
+        return sum("EXT4-fs error" in line for line in path.read_text(errors="replace")
+                   .splitlines())
+    except OSError:
+        return None
+
+
 def classify(snapshot_path, e2fsck_rc):
     """Turn the stable snapshot and fsck result into a verdict."""
     try:
@@ -529,10 +548,15 @@ def main():
     parser.add_argument("--label",
                         help="suffix for the result directory, so runs that "
                              "use different sites keep separate artifacts")
+    parser.add_argument("--warm-cache", action="store_true",
+                        help="EFI only: never drop caches, so a site that needs "
+                             "a cold inode-table read cannot fire")
     parser.add_argument("--port", type=int, default=11895)
     args = parser.parse_args()
     if args.carrier == "efi" and not args.site:
         parser.error("--carrier efi needs --site")
+    if args.warm_cache and args.carrier != "efi":
+        parser.error("--warm-cache only applies to --carrier efi")
 
     spec = build_spec(args)
     label = f"-{args.label}" if args.label else ""
@@ -603,6 +627,8 @@ def main():
         "fault": {"snapshot": state_f, "e2fsck_rc": rc_f},
         "fault_syscall": evidence(work / "fault" / "workload.txt"),
         "fault_io_error_lines": count_io_errors(work / "fault" / "dmesg.txt"),
+        "fault_kernel_error_lines": count_kernel_errors(work / "fault" / "dmesg.txt"),
+        "cache_policy": (work / "fault/cache-policy.txt").read_text().strip(),
         "checker_violations": spec.get("violations") or {},
         "resolved_inode": spec.get("resolved_inode"),
         "reproduced": bool(

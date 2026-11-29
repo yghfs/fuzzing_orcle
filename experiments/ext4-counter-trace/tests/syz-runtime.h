@@ -117,6 +117,36 @@ static int ct_write_all(int fd, const void *buffer, size_t length)
   return 0;
 }
 
+/*
+ * The sample buffer is only read back once, after the program's last syscall.
+ * Writing each 16-byte feature straight to the spool costs one write() per
+ * distinct edge -- tens of thousands per program -- and every one of those
+ * syscalls becomes two raw_syscalls trace lines that the collector has to
+ * carry, parse and store. Buffer a whole MiB and flush only on overflow, so
+ * the sample reaches the spool in a handful of writes instead.
+ */
+#define CT_KCOV_SPOOL_BUFFER (1UL << 20)
+static unsigned char *ct_kcov_buffer;
+static size_t ct_kcov_buffer_used;
+
+static int ct_kcov_flush(void)
+{
+  if (!ct_kcov_buffer_used) return 0;
+  if (ct_write_all(fileno(ct_kcov_spool), ct_kcov_buffer, ct_kcov_buffer_used) < 0)
+    return -1;
+  ct_kcov_buffer_used = 0;
+  return 0;
+}
+
+static int ct_kcov_emit(const void *record, size_t length)
+{
+  if (!ct_kcov_buffer && !(ct_kcov_buffer = malloc(CT_KCOV_SPOOL_BUFFER))) return -1;
+  if (ct_kcov_buffer_used + length > CT_KCOV_SPOOL_BUFFER && ct_kcov_flush() < 0) return -1;
+  memcpy(ct_kcov_buffer + ct_kcov_buffer_used, record, length);
+  ct_kcov_buffer_used += length;
+  return 0;
+}
+
 static uint64_t ct_kcov_feature_hash(uint64_t from, uint64_t to)
 {
   uint64_t value = from ^ (to + 0x9e3779b97f4a7c15ULL + (from << 6) + (from >> 2));
@@ -177,7 +207,7 @@ static int ct_kcov_append_feature(uint64_t from, uint64_t to)
         return -1;
       }
       uint64_t feature[2] = {from, to};
-      if (ct_write_all(fileno(ct_kcov_spool), feature, sizeof(feature)) < 0) {
+      if (ct_kcov_emit(feature, sizeof(feature)) < 0) {
         ct_kcov_saturated = 1;
         ct_kcov_spool_failed = 1;
         ct_kcov_saturation_reasons |= CT_KCOV_FLAG_IO_FAILURE;
@@ -210,7 +240,7 @@ static int ct_kcov_append_run(uint64_t pc, size_t run)
   }
   token[0] = pc;
   token[1] = (uint64_t)run;
-  if (ct_write_all(fileno(ct_kcov_spool), token, sizeof(token)) < 0) {
+  if (ct_kcov_emit(token, sizeof(token)) < 0) {
     ct_kcov_saturated = 1;
     ct_kcov_spool_failed = 1;
     ct_kcov_saturation_reasons |= CT_KCOV_FLAG_IO_FAILURE;
@@ -527,6 +557,7 @@ static void ct_kcov_finish(void)
   uint64_t call_count = ct_kcov_call_count;
   if (ct_write_all(out, header, sizeof(header)) < 0 ||
       ct_write_all(out, &ct_kcov_raw_count, sizeof(ct_kcov_raw_count)) < 0 ||
+      ct_kcov_flush() < 0 ||
       lseek(fileno(ct_kcov_spool), 0, SEEK_SET) < 0) {
     close(out); _exit(91);
   }
@@ -556,6 +587,9 @@ static void ct_kcov_finish(void)
           (unsigned long long)ct_kcov_raw_count, ct_kcov_max_call_index,
           ct_kcov_max_call_pcs, (unsigned long long)ct_kcov_saturation_reasons);
   munmap(ct_kcov_area, (ct_kcov_entries + 1) * sizeof(uint64_t));
+  free(ct_kcov_buffer);
+  ct_kcov_buffer = NULL;
+  ct_kcov_buffer_used = 0;
   fclose(ct_kcov_spool);
   ct_kcov_spool = NULL;
   close(ct_kcov_fd);

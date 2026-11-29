@@ -49,7 +49,12 @@ ENOMEM = {'posix_acl_create', '__percpu_counter_init_many', '__percpu_init_rwsem
 EIO = {'file_modified', 'file_write_and_wait_range', 'generic_buffers_fsync_noflush',
        'sync_mapping_buffers', 'sync_inode_metadata', 'sb_issue_zeroout', 'filemap_write_and_wait',
        'bdev_freeze', 'jbd2_fc_begin_commit', 'jbd2_fc_wait_bufs', 'jbd2_submit_inode_data',
-       'jbd2_wait_inode_data', 'dquot_commit', 'dquot_acquire', 'dquot_commit_info'}
+       'jbd2_wait_inode_data', 'dquot_commit', 'dquot_acquire', 'dquot_commit_info',
+       # Injected at the caller, not inside __ext4_mark_inode_dirty(): the
+       # callee reports its own failure and sets EXT4_ERROR_FS, which discards
+       # the runtime snapshot. Skipping the whole call keeps the caller's
+       # rollback path and leaves the filesystem without an error state.
+       'ext4_mark_inode_dirty'}
 EINVAL = {'fiemap_prep', 'setattr_prepare', 'fs_parse', 'fs_lookup_param',
           'generic_check_addressable', 'kstrtoul', 'kstrtouint', 'dquot_quota_on'}
 QUOTA = {'dquot_initialize', 'dquot_alloc_inode', 'dquot_transfer', 'dquot_reserve_block',

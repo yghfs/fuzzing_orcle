@@ -69,9 +69,16 @@ class Guest:
     def __init__(self, run, args, kernel):
         self.run, self.args, self.process = run, args, None
         self.seed_holders = {}
+        # Every round issues ~10 ssh/scp calls. Without connection reuse each
+        # one pays a full TCP+SSH handshake (measured 853 ms vs 101 ms on this
+        # host), so a 16 s round spends half its wall time handshaking.
+        self.control_path = Path(tempfile.mkdtemp(prefix='campaign-ssh-'))/'cm.sock'
         self.ssh_options = ['-i', args.key, '-p', str(args.port), '-o', 'BatchMode=yes',
                             '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=no',
-                            '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR']
+                            '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
+                            '-o', 'ControlMaster=auto',
+                            '-o', f'ControlPath={self.control_path}',
+                            '-o', 'ControlPersist=600']
         command(['qemu-img','create','-q','-f','qcow2','-F','raw','-b',args.rootfs,run/'root.qcow2'])
         with (run/'ext4.raw').open('wb') as stream: stream.truncate(args.disk_mb*1024*1024)
         options = ['-O','^orphan_file','-b','4096','-N','4096','-E','lazy_itable_init=0']
@@ -193,6 +200,11 @@ done
             try: self.process.wait(timeout=10)
             except subprocess.TimeoutExpired: self.process.kill(); self.process.wait(timeout=10)
         self.log.close()
+        # Release the shared connection explicitly; ControlPersist would
+        # otherwise leave a master process behind after the campaign ends.
+        subprocess.run(['ssh', *self.ssh_options, '-O', 'exit', 'root@127.0.0.1'],
+                       capture_output=True, timeout=15)
+        shutil.rmtree(self.control_path.parent, ignore_errors=True)
 
 
     def recover(self):
@@ -264,6 +276,10 @@ def main():
     parser.add_argument('--program-dir',type=Path,help='re-explore a saved program with a fresh baseline trace and fault plans')
     parser.add_argument('--rootfs',type=Path,default=ROOT/'work/debian-normal.img')
     parser.add_argument('--key',type=Path,default=ROOT/'work/debian.id_rsa')
+    parser.add_argument('--continue-on-finding',action='store_true',
+                        help='keep going after a finding instead of stopping at the first one')
+    parser.add_argument('--inject-object-state',action='store_true',
+                        help='also plan the 14 buffer_uptodate sites; by default they are observed only')
     args = parser.parse_args()
     if args.program_dir and args.regression: parser.error('--program-dir and --regression are mutually exclusive')
     if args.program_dir:
@@ -299,6 +315,16 @@ def main():
     dump(run/'host-binding.json',{str(path.relative_to(ROOT)):sha(path) for path in sources})
     dump(run/'options.json',{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()})
     policies = json.loads(paths['injection'].read_text())['policies']
+    # Clearing buffer_uptodate on a buffer that is already on disk makes ext4
+    # report its own I/O error, and that sets EXT4_ERROR_FS for the rest of the
+    # mount: counter_snapshot never validates again, so every later round is
+    # judged by the model counters alone. Those sites stay traced and reported,
+    # but the campaign does not plan them unless --inject-object-state is given.
+    object_state = {int(r['site_id']) for r in policies
+                    if 'object_state' in (r.get('reason') or '')}
+    if object_state and not args.inject_object_state:
+        print(f'object_state_observe_only={len(object_state)} '
+              '(pass --inject-object-state to plan them)',flush=True)
     guest, reports, corpus, signatures = None, [], [], set()
     started = time.monotonic()
     status, failure = 'running', None
@@ -380,8 +406,11 @@ def main():
                     signatures.add(feedback['signature'])
                     if folder/'program.syz' not in corpus and not kind: corpus.append(folder/'program.syz')
                     actual_plan = tuple(sorted(identity(p) for p in feedback['actual_faults']))
+                    candidates = feedback['candidates']
+                    if object_state and not args.inject_object_state:
+                        candidates = [c for c in candidates if c['site_id'] not in object_state]
                     for seed_plan in sorted({tuple(plan), actual_plan}):
-                        queue.extend(mutate(seed_plan,feedback['candidates'],seen))
+                        queue.extend(mutate(seed_plan,candidates,seen))
                 if kind == 'noformula' and variants == 0:
                     # A real site reached BEFORE a formula must remain blocked,
                     # even though the preceding program opened its own gate.
@@ -401,11 +430,12 @@ def main():
                       f"complete={feedback['complete']} checker={feedback['checker_passed']}",flush=True)
                 variants+=1
                 if feedback['stable_mismatch'] or feedback['checker_finding'] or feedback['kernel_diagnostics']:
-                    status='finding'; break
+                    status='finding'
+                    if not args.continue_on_finding: break
                 if not feedback['complete']:
                     status='incomplete'; break
             guest.stop_seed_holder(folder.name)
-            if status in ('finding','incomplete'): break
+            if status=='incomplete' or (status=='finding' and not args.continue_on_finding): break
         if status=='running': status='complete' if reports else 'incomplete'
         guest.poweroff()
         fsck = subprocess.run(['e2fsck','-fn',str(run/'ext4.raw')],capture_output=True,text=True,timeout=120)

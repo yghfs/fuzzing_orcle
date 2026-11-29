@@ -264,3 +264,7 @@ site_id,translation_unit,source,line,column,caller,callee,source_spelling,mapped
 585,fs/ext4/xattr.c,fs/ext4/xattr.c,2622,7,ext4_xattr_move_to_block,kzalloc_noprof,kzalloc,2794,2795,585,high
 586,fs/ext4/xattr.c,fs/ext4/xattr.c,2623,7,ext4_xattr_move_to_block,kzalloc_noprof,kzalloc,2795,2796,586,high
 587,fs/ext4/xattr.c,fs/ext4/xattr.c,2637,12,ext4_xattr_move_to_block,__kvmalloc_node_noprof,kvmalloc,2809,2810,587,high
+588,fs/ext4/namei.c,fs/ext4/namei.c,2170,9,add_dirent_to_buf,ext4_mark_inode_dirty,ext4_mark_inode_dirty,2174,2175,588,high
+589,fs/ext4/namei.c,fs/ext4/namei.c,3210,11,ext4_rmdir,ext4_mark_inode_dirty,ext4_mark_inode_dirty,3293,3294,589,high
+590,fs/ext4/namei.c,fs/ext4/namei.c,3277,12,__ext4_unlink,ext4_mark_inode_dirty,ext4_mark_inode_dirty,3394,3395,590,high
+591,fs/ext4/namei.c,fs/ext4/namei.c,3949,11,ext4_rename,ext4_mark_inode_dirty,ext4_mark_inode_dirty,4110,4111,591,high

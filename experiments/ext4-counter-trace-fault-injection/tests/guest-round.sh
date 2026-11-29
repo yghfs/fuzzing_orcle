@@ -33,9 +33,50 @@ stable()
   return 1
 }
 
-echo 1 > "$trace/tracing_on"
-cat /sys/fs/ext4/vdb/counter_trace_state > "$out/target-start.json"
+# A writer scope that is already in flight when the sequence window opens or
+# closes shows up as an END without a BEGIN (or an unclosed scope), which the
+# checker rejects as an invalid trace. Open and close the window only from an
+# idle counter state; reopening retries if a kworker slipped in between the
+# idle check and the state read.
+wait_idle()
+{
+  for wait in $(seq 1 50); do
+    if grep -q '"active":0' /sys/fs/ext4/vdb/counter_trace_state; then return 0; fi
+    sleep 0.01
+  done
+  return 1
+}
+
+start_window()
+{
+  for attempt in $(seq 1 10); do
+    wait_idle || true
+    echo 0 > "$trace/tracing_on"
+    echo > "$trace/trace"
+    echo 1 > "$trace/tracing_on"
+    cat /sys/fs/ext4/vdb/counter_trace_state > "$1"
+    if grep -q '"active":0' "$1"; then return 0; fi
+  done
+  return 1
+}
+
+end_window()
+{
+  for attempt in $(seq 1 10); do
+    wait_idle || true
+    cat /sys/fs/ext4/vdb/counter_trace_state > "$1"
+    if grep -q '"active":0' "$1"; then return 0; fi
+  done
+  return 1
+}
+
+start_window "$out/target-start.json" || echo start_active > "$out/boundary-issue.txt"
 stable "$out/target-before.json" || echo before_unstable > "$out/snapshot-issue.txt"
+# The model counters are the only checker channel that survives EXT4_ERROR_FS,
+# so bracket the workload with them. The before sample is taken after the
+# stable snapshot on purpose: the snapshot scan itself increments the model
+# counters, and sampling ahead of it keeps that contribution out of the delta.
+cat /sys/kernel/debug/ext4/vdb/invariant_summary > "$out/invariant-before.txt" 2>/dev/null || true
 set +e
 CT_ROOT="$root" CT_PROGRAM_ID=p CT_CALL_PREFIX="r$run" CT_COVERAGE_DIR="$out/coverage" \
 CT_KCOV_ENTRIES=1048576 CT_KCOV_FEATURE_SET=1 \
@@ -46,8 +87,9 @@ rc=$?
 set -e
 echo "$rc" > "$out/exit-code.txt"
 stat -L -c '{"dev":%d,"ino":%i,"nlink":%h,"size":%s}' "$reference" > "$out/seed-after.json"
+cat /sys/kernel/debug/ext4/vdb/invariant_summary > "$out/invariant-after.txt" 2>/dev/null || true
 stable "$out/target-after.json" || echo after_unstable >> "$out/snapshot-issue.txt"
-cat /sys/fs/ext4/vdb/counter_trace_state > "$out/target-end.json"
+end_window "$out/target-end.json" || echo end_active >> "$out/boundary-issue.txt"
 echo 0 > "$trace/tracing_on"
 cat "$trace/trace" > "$out/trace.txt"
 for cpu in "$trace"/per_cpu/cpu*; do

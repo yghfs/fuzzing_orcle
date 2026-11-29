@@ -1,19 +1,19 @@
 {
   "schema": 1,
   "mode": "formula_gated_program_injection",
-  "base_sites_sha256": "3cb288981469effc1075649f484f25d2b61adb7c07815c33af651c83cf14f023",
-  "patch_sha256": "d5b48beec374cbe1c4fd2fdbf800438ebf284d22d2eb7d09bcd7407d562565cc",
+  "base_sites_sha256": "cd5130f87d8e8a4343b6a38716fbc2a2dd15be5d3bba0f26a7910e7cfd5471a9",
+  "patch_sha256": "d83f428b0393d083550f1c55e303e8cfe372729b10f3e29c895e7965155a67f4",
   "replay_verified": true,
   "inputs": {
-    "scripts/configure-injection.py": "eb1d49aef14d131940be66730db5e4ce5b26204c2188657a59f602a255dab4ec",
+    "scripts/configure-injection.py": "bc9bb9ca080ec6db709094dcfc949aabc5f729312a42855614e89b6c8e399ebe",
     "scripts/efi_source_audit.py": "a3cbd7509ea5708c925370d60a2fe3c4c699dac6ba2f2b714dff8b91374600df",
     "instrumentation/ext4_efi.h": "acd610ed8cade9b7f4556104a1c1fac4bfc107c7df53eb806683f0d047348c00",
     "instrumentation/ext4_efi_event.h": "16e2f1221032620e501dcfe120d5f392e5131c3d59fe3a5d6e57ded2c9a68641",
-    "instrumentation/efi.c": "9ecf69c610a077ab3937749a2fc2012e6514d684697eb77c2bc9bd907904cac9"
+    "instrumentation/efi.c": "f34c17ca134f2734fab88304673b95404b2c6f0e40299ebf5cbb30ff272672ac"
   },
   "summary": {
-    "observed": 265,
-    "supported": 229,
+    "observed": 269,
+    "supported": 233,
     "stateful_observe_only": 36
   },
   "files": [
@@ -55,7 +55,7 @@
     {
       "path": "fs/ext4/efi.c",
       "before": null,
-      "after": "9ecf69c610a077ab3937749a2fc2012e6514d684697eb77c2bc9bd907904cac9"
+      "after": "f34c17ca134f2734fab88304673b95404b2c6f0e40299ebf5cbb30ff272672ac"
     },
     {
       "path": "fs/ext4/ext4.h",
@@ -149,8 +149,8 @@
     },
     {
       "path": "fs/ext4/namei.c",
-      "before": "7d5a98ddd9f8c9d008503bb754418b9579415e3fe3712293aaf20cbd68cf8dfd",
-      "after": "37efb546d890ce39e6b17da2eb30f56a20bf8bd1ed098d163a4413c0533acd13"
+      "before": "ae212fd1981e0270183bd71e14580968ea744b6ce7b778ec64a89d9385e78e28",
+      "after": "febb6426dc21f4eede7eb533eb2b402b718ba0672341c4a184968f4a76394d87"
     },
     {
       "path": "fs/ext4/orphan.c",
@@ -2601,6 +2601,42 @@
       "supported": true,
       "failure": "0",
       "guard": "(true && !(__efi_a1 & __GFP_NOFAIL))",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 588,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 589,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 590,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 591,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
       "cleanup": "(void)0",
       "reason": "skip_call_with_contract_failure"
     }

@@ -7,8 +7,8 @@
 ## 静态与构建核验
 
 - 输入为 [realistic_review.csv](../../realistic_review.csv)，SHA256 为
-  `8e68ed6bdc631a10221ef430f68bd175b52b82dfbbbdfd00d7d48891a1c3bbcf`。
-- 265 条 `realistic=1` 记录全部映射并插桩，保留原始 ID；263 个源码位置、31 个文件、
+  `264492c210b4879d43eeaa54fd53df03d6a7c6b7c84844cd563b5691a534179d`。
+- 269 条 `realistic=1` 记录全部映射并插桩，保留原始 ID；267 个源码位置、31 个文件、
   28 个翻译单元。322 条 `realistic=0` 记录不生成探针 ID。
 - [逐点映射](sites.csv)、[完整清单](sites.json) 和
   [补丁](patches/0001-reviewed-error-site-trace.patch) 的确定性再生成与补丁重放通过。
@@ -32,7 +32,7 @@
 | inline_data，工作负载进程 | 62 | 1,112 | 1,112 | 完整 |
 
 这些计数按采集阶段和任务过滤条件统计，不能相加当成独立覆盖点总数，也不代表全部
-265 条记录都在短测中执行过。debugfs 的累计计数还包括根盘、checker 等其他 ext4 调用。
+269 条记录都在短测中执行过。debugfs 的累计计数还包括根盘、checker 等其他 ext4 调用。
 
 验证的行为：
 
@@ -66,8 +66,8 @@ site_id=175 invocation=4622 phase=return result=1 kind=pointer
 
 ## 程序级故障注入：2026-11-25 至 26 日
 
-实现入口为 [run-campaign.py](scripts/run-campaign.py)。265 条记录都有显式策略，
-229 条支持合成接口失败，36 条状态相关记录只观测（`buffer_uptodate` 由
+实现入口为 [run-campaign.py](scripts/run-campaign.py)。269 条记录都有显式策略，
+233 条支持合成接口失败，36 条状态相关记录只观测（`buffer_uptodate` 由
 `clear_buffer_uptodate()` 做对象状态注入后纳入可注入集合）。新增的 13 项测试通过，覆盖：
 公式先后顺序、跨 syscall 保留与程序重置、其他设备/observer 排除、计划与实际计数核对、
 动态新点、三点全部八种组合、组合调度、参数单次求值与 cleanup、syscall 前紧邻 arm，
@@ -182,7 +182,7 @@ unlink 提前预留 inode 写权限、inline-data 长度修复、orphan-file 新
 
 已完成的验证：
 
-- 观测层生成器确定性检查和原始 CSV 身份校验通过，仍为 265 条记录、263 个源码位置。
+- 观测层生成器确定性检查和原始 CSV 身份校验通过，仍为 269 条记录、267 个源码位置。
 - 故障层确定性生成、三层补丁重放及最终源码哈希校验通过。
 - **21 项故障注入/源码测试、7 项观测测试通过**。源码测试检查恢复后的错误路径、
   unlink 操作顺序、namespace 写入次数，并确认篡改补丁清单外文件也会被拒绝。
@@ -315,6 +315,59 @@ checker 判定逻辑只有一份实现。call site 不共享：基座补丁在 `
 21 项故障注入测试、7 项观测测试、`run-smoke.sh`（`error_site_smoke=passed`、`failures=[]`）
 及完整源码审计（86,630 个普通文件、37 个插桩差异、12 个新增文件）在改动后全部通过。
 
+### 调用方抬升点：site 588–591（2026-11-28）
+
+`#216` 的缺陷可以抬到调用方而不改变控制流。把 `ext4_mark_inode_dirty()` 这个调用整段
+跳过，返回值直接是 `-EIO`，上层仍走各自的回滚/错误出口；但 `__ext4_mark_inode_dirty()`
+根本没被调用，因此不会有人 `ext4_error_inode_err()`，也不会置 `EXT4_ERROR_FS`。
+四个命名空间操作各取一处调用方：
+
+| 站点 | 原始树坐标 | 被跳过的调用 | 缺陷窗口 |
+| --- | --- | --- | --- |
+| 588 | `namei.c:2170` 列 9 | `add_dirent_to_buf()` 的 `mark_inode_dirty(handle, dir)` | 目录项已插入，父目录 mark 失败 |
+| 589 | `namei.c:3210` 列 11 | `ext4_rmdir()` 的 `mark_inode_dirty(handle, dir)` | 目录项已删、子 inode nlink 已清，`ext4_dec_count(dir)` 只改了内存计数 |
+| 590 | `namei.c:3277` 列 12 | `__ext4_unlink()` 的 `mark_inode_dirty(handle, dir)` | 目录项已删，目标 inode 尚未 `drop_nlink()` |
+| 591 | `namei.c:3949` 列 11 | `ext4_rename()` 的 `mark_inode_dirty(handle, old.inode)` | 目标目录项已发布，源 inode nlink 未增加 |
+
+四条记录都以 `call_instance=0` 追加进[复核表](../../realistic_review.csv)（非 LLVM 抽取），
+策略为 `failure=-EIO, guard=true`；可注入数 229 → 233。三条错误出口（`end_rmdir`、
+`out_handle`、`end_rename` 且 `whiteout==NULL`）都不经过 `ext4_std_error()`，所以失败不会
+被改写成 `EXT4-fs error`。
+
+`--warm-cache` 让 `repro-inventory.py` 与 fixture 的两处 `drop_caches` 都不执行，
+运行目录写入 `cache-policy.txt` 作为证据。同一内核（md5 `5ad19be9…`）四条命令与结果：
+
+```bash
+python3 scripts/repro-inventory.py mkdir  --carrier efi --site 588 --hit 0 --warm-cache --label warm
+python3 scripts/repro-inventory.py rmdir  --carrier efi --site 589 --hit 0 --warm-cache --label warm
+python3 scripts/repro-inventory.py unlink --carrier efi --site 590 --hit 0 --warm-cache --label warm
+python3 scripts/repro-inventory.py rename --carrier efi --site 591 --hit 0 --warm-cache --label warm
+```
+
+| 用例 | plan | 故障 syscall | 运行期 violations | e2fsck | dmesg `EXT4-fs error` | 故障后快照 |
+| --- | --- | --- | --- | --- | ---: | --- |
+| mkdir | `plan 0 588 1 12975654081863561622` | `-1/errno=5` | `mkdir_atomicity=1` | 4，`项 "child" 含有已删除或未使用的 inode 1213` | 0 | valid（namespace/relations 均 0） |
+| rmdir | `plan 0 589 1 14363515788862112150` | `-1/errno=5` | `directory_link_count=1`（`rmdir_error_parent_nlink before=5 expected=4 actual=5`） | 4，`Inode 2 的引用计数为 5，应为 4` | 0 | valid（全 0） |
+| unlink | `plan 0 590 1 14778449550335205491` | `-1/errno=5` | `directory_link_count=3`（`unlink_error_entry_removed_link_count before=1 expected=0 actual=1`） | 4，`独立的 inode 1213` | 0 | valid，`namespace_mismatched=1` |
+| rename | `plan 0 591 1 6176037868149443573` | `-1/errno=5` | `directory_link_count=3`（`rename_error_dest_linked_source_kept before=1 expected=2 actual=1`） | 4，`Inode 1213 的引用计数为 1，应为 2` | 0 | valid，`namespace_mismatched=1` |
+
+四档控制运行都是 `snapshot=valid`、e2fsck 0；四个站点在热缓存下的 trace 均为
+`eligible=1 allowed=1 injected=1`。`directory_link_count` 记 3 次是因为该模型除出口 hook
+外还会在随后的快照扫描里再记（`checks=2409` 为全 inode 扫描），签名相同。
+
+快照列要分两件事看：`valid` 表示快照机制本身仍可用（`reason=stable`，没有
+`EXT4_ERROR_FS`），而 unlink/rename 的 `namespace_mismatched=1` 是快照**独立发现**了
+注入造成的落盘不一致（悬空 inode / 两个名字一份链接计数），属于检出而非失效；rmdir 的
+父目录链接数不在快照扫描范围内，只有出口模型报告。
+
+对照 `#216`（同一内核）：mkdir 得到同样的 `mkdir_atomicity=1` 与 e2fsck 4，但 dmesg 有
+3 条 `EXT4-fs error`、故障后快照 `invalid(concurrent_or_unhealthy)`。也就是说，抬升后
+缺陷判断不变，只是不再需要冷缓存、也不再让快照通道失效。
+
+上面六类缺陷的表格来自内核 `daf95429…`；本轮补丁增量是 namei.c 里多了四个调用方包装，
+不同站点的选择器与包装互不影响，因此其余各行未重测。新内核 `5ad19be9…` 上实测的是本节
+四个抬升点与 `#216` 的 mkdir 对照，结论与旧档一致。
+
 证据目录命名说明：`-v5` 是模型搬迁后的整轮存档，其中 `-v5b` 是 `#41`/rename `#216 hit=1`，
 `-v5c` 是 rename `#41`，`-v5n` 是三个负例。所有批次都在同一内核 `daf95429…` 上完成。
 
@@ -355,3 +408,105 @@ buffer 仍持有未落盘内容时计划记为 `blocked`，不清标志；内容
 逐项相同，只有栈指纹 `context` 随重建变化。`#216`（读完成，buffer 干净）与 `#41`
 （`-o sync` 下 `sync_dirty_buffer()` 已返回，buffer 干净）的计划在 `session.txt` 中仍是
 `status=injected`，三个负例仍全静默，故写入侧与读完成侧的既有覆盖都没有被守卫削弱。
+
+## campaign 吞吐与窗口边界（2026-11-29）
+
+2026-11-28 的 6 小时运行在 2,465 秒时因 `invalid_stable_snapshot` 中止：注入到 `#5`/`#386`
+这类会在 callee 内自己报错的站点会把文件系统置成 `EXT4_ERROR_FS`，`counter_snapshot` 从此
+返回 `invalid(concurrent_or_unhealthy)`，旧逻辑把它当成执行器故障。同一批运行还浪费在每轮
+十几次 SSH 握手和每条 kcov 记录的单独 `write()` 上。本次改动：
+
+| 变化 | 实现 | 效果 |
+| --- | --- | --- |
+| SSH 连接复用 | `Guest` 用 `ControlMaster=auto` + `ControlPersist=600`，`close()` 时 `-O exit` | 单次往返 853 ms → 101 ms |
+| kcov 缓冲写 | `syz-runtime.h` 的 spool 改为 1 MiB 缓冲，`ct_kcov_finish()` 先 flush | 每轮 `write()` 33,591 → ~1 次，trace.txt 9.4 MB → 0.5 MB |
+| 模型计数通道 | `guest-round.sh` 在工作负载前后各采 `invariant_summary`；`invariant_delta()` 按 `*_violations` 增量判定 | `EXT4_ERROR_FS` 之后仍能报缺陷 |
+| 快照致盲容忍 | 报告新增 `snapshot_blind`、`fs_error_lines`；只对 `concurrent_or_unhealthy` 放行 | 注入不再终止 campaign |
+| 序列窗口边界 | 只在 `counter_trace_state` 的 `active=0` 时开关窗口，必要时重开 | 后台 kworker 写域不再跨边界 |
+
+同参数（`--programs 8 --calls 20 --replays-per-program 12 --seed 1 --continue-on-finding`）
+的 600 秒运行 `campaign-z3_lb7p_`：80 轮、37 次实际注入、42 个不同联合序列，状态 `complete`，
+e2fsck 0；80/80 轮的 `target-start.json` 都是 `active=0`，checker `integrity_issues` 全空。
+单轮墙钟 15.7 s → 3.9 s（TCG，无 KVM）。
+
+边界改动是必需的而非可选的：同一批参数、未加该改动的 `campaign-_e95bv3h` 在第 50 轮遇到
+kworker 的 `BLOCK.ALLOC` 写域跨过窗口，`target-start.json` 为 `active=1`，该轮出现
+`unmatched_end:1113` 与 `active_interval_endpoint`，`invalid_trace` 使 campaign 转
+`incomplete`。旧 153 轮运行未出现，但 1/50 的频率在 6 小时里几乎必然发生。
+
+模型计数通道的端到端证据：`plan 5 588 1 …`（`add_dirent_to_buf` 的
+`ext4_mark_inode_dirty` 抬升点）注入后，`invariant-after.txt` 相对 before 记
+`model_mkdir_atomicity_violations=1`、`violations_total=1`、
+`last_violation=model=mkdir_atomicity source=failed_mkdir_entry_published parent=12 child=18 err=-5`；
+dmesg 有同名 `EXT4 invariant violation`，e2fsck 4（`项 "empty-1" 含有已删除或未使用的 inode 18`），
+而快照仍 `valid`、`fs_error_lines=0`。同 seed 重跑得到同一结论（两次运行上下文指纹不同）。
+需要注意的是，任何站点在 callee 内报错都会让 `EXT4_ERROR_FS` 之后的 `counter_snapshot` 致盲；
+旧 6 小时运行里有 0 轮报出 `mkdir_atomicity`，因为它当时还没有这 4 个抬升点（265 个站点、
+`max site_id=587`），新内核 269 个站点、`max site_id=591`。
+
+### finding 归因：只有本轮注入造成的缺陷才算新 finding（2026-11-29）
+
+上述六小时命令行在 95 秒时停止，`status=finding`。第 17 轮确实命中了缺陷
+（`plan 5 588 1 …`，`mkdir` 返回 `-EIO` 但目录项已发布，`model_mkdir_atomicity_violations=1`，
+e2fsck 4），但同一处证据同时让 `complete=False`，于是 `--continue-on-finding` 没有生效。
+两个原因都在归因上，不在检测上：
+
+1. `unrecovered_final_gap` / `confirmed_mismatch` 是**缺陷**，不是证据完整性故障
+   （`R-LINK:18` 结束时仍差 1，就是"失败但已发布目录项"的形态）。它们现在计入
+   `checker_observed_mismatch`，不再进入 `issues`，因此该轮 `complete=True`。
+   只有 `invalid_trace`、`no_valid_stable_confirmation` 这类仍判为不可用；快照致盲时
+   `single_writer_unverified_episode` 继续放行。
+2. campaign 全程复用一次挂载，前面注入留下的盘上不一致会被后续每一轮重新看到：模型计数器
+   是单调的、快照也一直报同一批 inode。因此：
+   - `invariant_delta` 只认**本轮新出现**的违规类（before=0 → after>0），且本轮没有实际注入时为空；
+   - `stable_mismatch` 只看快照不一致数**增加**（after > before）；
+   - `checker_finding` 还要求 `target-before.json` 显示盘在轮次开始时是干净的，且
+     `session.txt` 里 `injected>0`；
+   - 其余情形记为 `checker_observed_mismatch=true`（保留证据），`mount_dirty_before` 记录
+     轮次开始时盘是否已脏。
+
+用这版逻辑离线重跑 900 秒 campaign `campaign-6ucu4hug` 的 213 轮：修复前 121 轮报 finding，
+其中 120 轮是同一份旧损伤的重复观察；修复后只剩 1 轮
+（`program-0000/round-0016`，唯一一次 `mkdir_atomicity` 新违规）被归因为本轮缺陷。
+该 campaign 连续跑到 15 个 program / 213 轮 / 140 次注入才用满 900 秒预算，
+不再在中途因缺陷退出；e2fsck 4 与 `mkdir_atomicity` 缺陷一致。
+
+### 含状态错误点只观测，不再注入（2026-11-29）
+
+3 小时命令在 667 秒 / 165 轮停下（`campaign-_mfvge7u`，165 轮 / 110 次注入）。
+第 164 轮注入 `call=3/8/10` 的 `site 5/386/134`；其中 `site 386` 是
+`__ext4_find_entry` 里的 `buffer_uptodate` 对象状态突变——清掉一个已经在盘上的
+目录块的 uptodate 之后，`__ext4_find_entry:1640` 自己报错：
+
+```
+EXT4-fs error (device vdb): __ext4_find_entry:1640: inode #1387: comm program-0011: reading directory lblock 0
+```
+
+`ext4_handle_error()` 随即置 `s_mount_state |= EXT4_ERROR_FS`。`ext4_ct_stable()` 检查
+这一位，且本次挂载卸载前不会清除，于是 `counter_snapshot` 从此永远
+`invalid(concurrent_or_unhealthy)`；第 165 轮两个快照都无效，checker 报
+`target:no_valid_stable_confirmation`，`complete=False`，campaign 停。
+
+清掉盘上元数据 buffer 的 uptodate 与真实 I/O 损坏无法区分，ext4 把整次挂载置为错误
+状态是正确行为；但在"整次 campaign 只挂载一次"的前提下，它会让其余所有轮的
+namespace / relations 快照检查失效，只剩模型计数器。因此：
+
+- `injection.json` 里 `reason` 含 `object_state` 的 14 条（`clear_buffer_uptodate()`）
+  仍然追踪、进入 `joint.jsonl` 和候选统计，但 campaign **默认不再计划注入**；
+  `--inject-object-state` 可恢复。campaign 可注入点从 233 降到 219，其余 50 条只观测。
+- 这 14 个载具的价值在定向复现：18 例矩阵由 `scripts/repro-inventory.py` 直接指定
+  站点与载具注入，不经过 campaign 的计划过滤，`#216`（`__ext4_get_inode_loc`）与
+  `#41`（`__ext4_handle_dirty_metadata`）的读完成/写侧结论不受影响。
+
+不是所有致盲都来自这 14 个点：任何 callee 自己报错的注入（例如 journal abort）都可能
+仍置位 `EXT4_ERROR_FS`。真发生时，当前逻辑会在下一轮按 `no_valid_stable_confirmation`
+判 `incomplete` 并停止——这是有意的取舍：宁可停下，也不用只剩模型计数器的弱证据硬跑完
+整个预算。
+
+验证（同 seed、600 秒，`campaign-75ta0k36`）：11 个 program / 144 轮 / 83 次注入 /
+607 秒，`complete=false` 的轮次 0，144 轮里计划里出现对象状态点的次数 0，
+`snapshot_blind` 0 轮，dmesg 里 `EXT4-fs error` 0 行；唯一被归因的缺陷轮仍是
+`program-0000/round-0016`（`site 588`，`model_mkdir_atomicity_violations: 0→1`），
+e2fsck 4。也就是说快照通道全程可用，`checker_observed_mismatch` 的 128 轮都是
+第 17 轮留下的已知损伤的重复观察，不是新的致盲。
+

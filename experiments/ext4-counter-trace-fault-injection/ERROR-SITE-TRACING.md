@@ -7,8 +7,8 @@
 
 ## 逐点对应关系
 
-[输入复核表](../../realistic_review.csv) 有 587 条候选记录，其中 265 条标为真实。
-265 条真实记录全部出现在 [sites.csv](sites.csv) 和 [sites.json](sites.json) 中；
+[输入复核表](../../realistic_review.csv) 有 591 条候选记录，其中 269 条标为真实。
+269 条真实记录全部出现在 [sites.csv](sites.csv) 和 [sites.json](sites.json) 中；
 其余 322 条不生成探针 ID。源码修改保存在
 [追踪补丁](patches/0001-reviewed-error-site-trace.patch) 中，由
 [生成器](scripts/instrument-sites.py) 逐点生成并校验补丁重放。

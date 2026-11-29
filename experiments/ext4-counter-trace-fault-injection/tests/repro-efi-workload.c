@@ -74,6 +74,11 @@ static void prime_and_drop(const char *path)
 	struct stat st;
 	int fd;
 
+	/* A call-site injection fires on first execution, so the cold inode-table
+	 * read this priming forces is unnecessary. Skipping every cache drop shows
+	 * the defect does not depend on one. */
+	if (getenv("EFI_SKIP_PRIME"))
+		return;
 	if (path && stat(path, &st)) {
 		perror("prime stat");
 		exit(2);

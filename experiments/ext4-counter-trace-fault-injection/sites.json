@@ -2,9 +2,9 @@
   "schema": 1,
   "kernel_version": "6.12.1",
   "mode": "observe_only",
-  "review_csv_sha256": "8e68ed6bdc631a10221ef430f68bd175b52b82dfbbbdfd00d7d48891a1c3bbcf",
+  "review_csv_sha256": "264492c210b4879d43eeaa54fd53df03d6a7c6b7c84844cd563b5691a534179d",
   "base_patch_sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
-  "patch_sha256": "2f2d801ee1ca62ed4cd1e91f689550c2b156dd985fec4fbc1101eead7eaca0ae",
+  "patch_sha256": "bb269eab4f7ba5131e27c2fac64f1f5882c1b3da0764b1937569097d927c2edf",
   "replay_verified": true,
   "inputs": {
     "scripts/instrument-sites.py": "4b53ddd50d5e63739119e459e7028a1788ccca634059485922c3a2a3b0c10dcb",
@@ -14,10 +14,10 @@
     "instrumentation/error_site_trace.c": "e9703980c10dde5d27ad266e98a01af8c397f619c7b65be527c770c9918dd086"
   },
   "summary": {
-    "candidate_records": 587,
-    "realistic_records": 265,
-    "instrumented_records": 265,
-    "source_locations": 263,
+    "candidate_records": 591,
+    "realistic_records": 269,
+    "instrumented_records": 269,
+    "source_locations": 267,
     "translation_units": 28,
     "source_files": 31
   },
@@ -85,7 +85,7 @@
     {
       "path": "fs/ext4/error_site_table.h",
       "baseline_sha256": null,
-      "instrumented_sha256": "621edd9cc151ecd31456043825356924a49a1a91774a6a2c78b445f74a0479be"
+      "instrumented_sha256": "97745a78c1460a784d167594beced14b74e65899247a279fb90b02e4886ef600"
     },
     {
       "path": "fs/ext4/error_site_trace.c",
@@ -175,7 +175,7 @@
     {
       "path": "fs/ext4/namei.c",
       "baseline_sha256": "31d573b7a0cb4b851d6448742722e1956ada59a0c69bb15c79620da49164169f",
-      "instrumented_sha256": "7d5a98ddd9f8c9d008503bb754418b9579415e3fe3712293aaf20cbd68cf8dfd"
+      "instrumented_sha256": "ae212fd1981e0270183bd71e14580968ea744b6ce7b778ec64a89d9385e78e28"
     },
     {
       "path": "fs/ext4/orphan.c",
@@ -5008,6 +5008,78 @@
       "translation_unit_id": 28,
       "runtime_selector": "587",
       "instrumented_line": 2810
+    },
+    {
+      "site_id": 588,
+      "translation_unit": "fs/ext4/namei.c",
+      "call_instance": 0,
+      "source": "fs/ext4/namei.c",
+      "line": 2170,
+      "column": 9,
+      "caller": "add_dirent_to_buf",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, dir)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 2174,
+      "translation_unit_id": 20,
+      "runtime_selector": "588",
+      "instrumented_line": 2175
+    },
+    {
+      "site_id": 589,
+      "translation_unit": "fs/ext4/namei.c",
+      "call_instance": 0,
+      "source": "fs/ext4/namei.c",
+      "line": 3210,
+      "column": 11,
+      "caller": "ext4_rmdir",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, dir)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 3293,
+      "translation_unit_id": 20,
+      "runtime_selector": "589",
+      "instrumented_line": 3294
+    },
+    {
+      "site_id": 590,
+      "translation_unit": "fs/ext4/namei.c",
+      "call_instance": 0,
+      "source": "fs/ext4/namei.c",
+      "line": 3277,
+      "column": 12,
+      "caller": "__ext4_unlink",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, dir)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 3394,
+      "translation_unit_id": 20,
+      "runtime_selector": "590",
+      "instrumented_line": 3395
+    },
+    {
+      "site_id": 591,
+      "translation_unit": "fs/ext4/namei.c",
+      "call_instance": 0,
+      "source": "fs/ext4/namei.c",
+      "line": 3949,
+      "column": 11,
+      "caller": "ext4_rename",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, old.inode)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 4110,
+      "translation_unit_id": 20,
+      "runtime_selector": "591",
+      "instrumented_line": 4111
     }
   ]
 }

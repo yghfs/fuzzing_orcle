@@ -215,7 +215,7 @@
 +#define CREATE_TRACE_POINTS
 +#include <trace/events/ext4_efi.h>
 +
-+#define EFI_SITES 588
++#define EFI_SITES 592
 +#define EFI_PLANS 64
 +struct efi_plan { u32 call, site, occurrence; u64 context; bool hit, blocked; };
 +struct efi_session {
@@ -2312,6 +2312,15 @@
  	if (err)
  		goto journal_error;
  
+@@ -2172,7 +2169,7 @@
+ 	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
+ 	ext4_update_dx_flag(dir);
+ 	inode_inc_iversion(dir);
+-	err2 = EXT4_ES_CALL(588, ext4_mark_inode_dirty(handle, dir));
++	err2 = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (dir); EXT4_EFI_CALL(588, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 	BUFFER_TRACE(bh, "call ext4_handle_dirty_metadata");
+ 	err = ext4_handle_dirty_dirblock(handle, dir, bh);
+ 	if (err)
 @@ -2347,7 +2344,7 @@
  	if (retval)
  		goto out_frames;
@@ -2487,6 +2496,15 @@
  	if (retval)
  		return retval;
  
+@@ -3291,7 +3292,7 @@
+ 	ext4_dec_count(dir);
+ 	ext4_update_dx_flag(dir);
+ 	ext4_fc_track_unlink(handle, dentry);
+-	retval = EXT4_ES_CALL(589, ext4_mark_inode_dirty(handle, dir));
++	retval = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (dir); EXT4_EFI_CALL(589, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 	parent_committed = !retval;
+ 
+ 	/* VFS negative dentries are incompatible with Encoding and
 @@ -3320,7 +3321,6 @@
  	int retval = -ENOENT;
  	struct buffer_head *bh;
@@ -2518,6 +2536,15 @@
  
  	if (!skip_remove_dentry) {
  		retval = ext4_delete_entry(handle, dir, de, bh);
+@@ -3392,7 +3376,7 @@
+ 			goto out_handle;
+ 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
+ 		ext4_update_dx_flag(dir);
+-		retval = EXT4_ES_CALL(590, ext4_mark_inode_dirty(handle, dir));
++		retval = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (dir); EXT4_EFI_CALL(590, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 		if (retval)
+ 			goto out_handle;
+ 	} else {
 @@ -3417,10 +3401,6 @@
  out_handle:
  	ext4_checker_unlink_error(dir, inode, old_nlink, entry_removed,
@@ -2690,6 +2717,15 @@
  		if (retval)
  			return retval;
  	}
+@@ -4108,7 +4080,7 @@
+ 	 * rename.
+ 	 */
+ 	inode_set_ctime_current(old.inode);
+-	retval = EXT4_ES_CALL(591, ext4_mark_inode_dirty(handle, old.inode));
++	retval = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (old.inode); EXT4_EFI_CALL(591, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 	if (unlikely(retval))
+ 		goto end_rename;
+ 
 @@ -4275,10 +4247,10 @@
  			EXT4_I(new_dentry->d_inode)->i_projid)))
  		return -EXDEV;

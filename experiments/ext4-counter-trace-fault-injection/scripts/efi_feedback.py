@@ -166,6 +166,83 @@ def reconcile_session(session, outcomes, joint, plan, run, calls):
     return issues
 
 
+def classify_blockers(blockers, snapshot_blind):
+    """Split checker blockers into round defects and evidence-integrity failures.
+
+    Some blockers are the defect itself rather than a reason to distrust the
+    round: a confirmed mismatch, an object postcondition/relation mismatch, and
+    a derived counter gap that never closed before the program ended. The
+    last one is how a failed ``mkdir`` that still published its dirent shows
+    up once the operation exits; treating it as "incomplete" would abort the
+    campaign on the finding it was looking for. Only the remaining blockers
+    (invalid trace, missing confirmation, unverified episode) mark the round
+    as unusable, and a blind snapshot excuses the single-writer one because
+    the injection itself caused that blindness.
+    """
+    issues, confirmed = [], False
+    for blocker in blockers:
+        reason = blocker.split(':')[-1]
+        if reason in ('confirmed_mismatch', 'object_postcondition_or_relation_mismatch'):
+            confirmed = True
+            continue
+        if reason == 'unrecovered_final_gap':
+            confirmed = True
+            continue
+        if snapshot_blind and reason == 'single_writer_unverified_episode':
+            continue
+        issues.append('checker:' + blocker)
+    return issues, confirmed
+
+
+def snapshot_mismatches(sample):
+    """Mismatches a valid stable snapshot reports about the mounted filesystem."""
+    if not (sample['valid'] and sample['namespace_valid'] and sample['relations_valid']):
+        return 0
+    return sum(int(sample.get(k) or 0) for k in
+               ('observed_mismatches', 'namespace_mismatched', 'relations_mismatches'))
+
+
+def parse_invariant(path):
+    """Model counters from the checker's debugfs summary, if it was collected."""
+    try:
+        text = Path(path).read_text(errors='replace')
+    except OSError:
+        return None
+    return {k: int(v) for k, v in re.findall(r'^(\w+)=(\d+)$', text, re.MULTILINE)}
+
+
+def invariant_delta(folder, injected=None):
+    """Model violations caused by this round, not by mount or earlier rounds.
+
+    counter_snapshot refuses to compare anything once the injection has marked
+    the filesystem EXT4_ERROR_FS. The per-model counters are recorded at the
+    error exits themselves, so they are the only checker channel that still
+    reports a defect in exactly those rounds.
+
+    The counters are monotonic and the models check the filesystem, not just
+    this program: an inconsistency an earlier injection left on disk is seen
+    again by every later snapshot scan, so a plain delta keeps re-reporting the
+    same defect. Only a violation class that is new in this round (zero before,
+    non-zero after) is attributable to it. When the caller knows no fault was
+    actually injected in this round, no violation can be its doing either.
+    """
+    before = parse_invariant(Path(folder)/'invariant-before.txt')
+    after = parse_invariant(Path(folder)/'invariant-after.txt')
+    if before is None or after is None:
+        return None, {}
+    if injected is False:
+        return dict(violations_total=after.get('violations_total', 0) -
+                    before.get('violations_total', 0)), {}
+    delta = {}
+    for key, value in after.items():
+        if not key.endswith('_violations'):
+            continue
+        if value and not before.get(key, 0):
+            delta[key] = value - before.get(key, 0)
+    return dict(violations_total=after.get('violations_total', 0) -
+                before.get('violations_total', 0)), delta
+
+
 def analyze_round(folder, metadata, policies, plan, run):
     folder = Path(folder)
     events, lines = lifecycle.parse_trace(folder/'trace.txt')
@@ -205,20 +282,53 @@ def analyze_round(folder, metadata, policies, plan, run):
     before = json.loads((folder/'target-before.json').read_text())
     after = json.loads((folder/'target-after.json').read_text())
     stable = all(sample['valid'] and sample['namespace_valid'] and sample['relations_valid'] for sample in (before, after))
-    stable_mismatch = any(sample['valid'] and sample['namespace_valid'] and sample['relations_valid'] and
-                          any(sample[k] for k in ('observed_mismatches','namespace_mismatched','relations_mismatches'))
-                          for sample in (before, after))
-    if not stable: issues.append('invalid_stable_snapshot')
+    # The mount spans the whole campaign, so a mismatch an earlier injection
+    # left on disk is already present in this round's before snapshot. Only an
+    # increase across the round is this round's doing.
+    stable_mismatch = snapshot_mismatches(after) > snapshot_mismatches(before)
+    # counter_snapshot returns reason=concurrent_or_unhealthy once the fs has
+    # been marked EXT4_ERROR_FS, which any injection inside a callee that reports
+    # its own failure does. That is a known consequence of a working injection,
+    # not a harness defect: the snapshot channel is blind for the rest of the
+    # mount, while the per-model counters stay live. Any other invalidity is
+    # still a real problem with this round.
+    invalid_reasons = {sample.get('reason') for sample in (before, after)
+                       if not (sample['valid'] and sample['namespace_valid'] and sample['relations_valid'])}
+    snapshot_blind = bool(invalid_reasons) and invalid_reasons <= {'concurrent_or_unhealthy'}
+    if not stable and not snapshot_blind: issues.append('invalid_stable_snapshot')
     confirmed = bool(checker['classification_counts']['persistent_mismatch'] or
                      checker['classification_counts']['operation_exit_mismatch'] or
                      any(r['object_checks']['mismatch_count'] for r in checker['runs']))
-    for blocker in checker['blockers']:
-        if blocker.split(':')[-1] not in ('confirmed_mismatch', 'object_postcondition_or_relation_mismatch'):
-            issues.append('checker:' + blocker)
+    # A model counter that moved during this round is a defect report even when
+    # the snapshot could not be taken (EXT4_ERROR_FS) or the model has no
+    # snapshot counterpart at all (mkdir atomicity, rmdir parent link count).
+    invariant, invariant_violations = invariant_delta(
+        folder, injected=bool(session.get('injected')))
+    blocker_issues, blocker_confirmed = classify_blockers(checker['blockers'], snapshot_blind)
+    issues += blocker_issues
+    # The mount is shared by every round on purpose, so damage an earlier
+    # injection left on disk is observed again by later rounds: the model
+    # counters keep re-checking the damaged inodes and the stable snapshot keeps
+    # reporting them. A clean before-snapshot means nothing was known to be
+    # broken yet, so anything found now is this round's; once the mount is
+    # known-dirty, the same evidence is recorded as an observation instead of
+    # a new finding. Only a round that injected a fault can be a cause at all.
+    mount_dirty_before = snapshot_mismatches(before) > 0
+    injected_faults = int(session.get('injected', 0))
+    model_growth = bool(invariant and invariant['violations_total'] > 0)
+    new_defect = bool(invariant_violations) or stable_mismatch or (
+        not mount_dirty_before and (model_growth or confirmed))
+    attributed = new_defect and injected_faults > 0
+    confirmed = confirmed or model_growth or bool(invariant_violations)
     diagnostics = re.findall(r'^.*(?:BUG:|KASAN:|Oops:|WARNING:|possible circular locking).*$', (folder/'dmesg.txt').read_text(), re.M)
     if (folder/'dmesg-before.txt').exists():
         previous = set((folder/'dmesg-before.txt').read_text().splitlines())
         diagnostics = [line for line in diagnostics if line not in previous]
+    # fs_error_lines records injections that reached a callee reporting its own
+    # failure. It explains a blind snapshot; it is not a harness defect.
+    fs_errors = re.findall(r'^.*EXT4-fs error.*$', (folder/'dmesg.txt').read_text(), re.M)
+    if (folder/'dmesg-before.txt').exists():
+        fs_errors = [line for line in fs_errors if line not in previous]
     exit_code = int((folder/'exit-code.txt').read_text())
     if exit_code: issues.append(f'program_exit:{exit_code}')
     signature_items = []
@@ -234,7 +344,12 @@ def analyze_round(folder, metadata, policies, plan, run):
                                  if e['kind']=='error' and e['phase']=='enter' and e['injected']],
                   signature=signature, state_policy='continuous_mounted_filesystem',
                   stable_valid=stable, stable_mismatch=stable_mismatch,
-                  checker_finding=confirmed,
+                  snapshot_blind=snapshot_blind,
+                  fs_error_lines=len(fs_errors),
+                  invariant_violation_delta=invariant_violations,
+                  checker_finding=attributed,
+                  checker_observed_mismatch=confirmed,
+                  mount_dirty_before=mount_dirty_before,
                   kernel_diagnostics=diagnostics, checker_passed=checker['passed'],
                   checker_blockers=checker['blockers'],
                   checker_classifications=checker['classification_counts'],

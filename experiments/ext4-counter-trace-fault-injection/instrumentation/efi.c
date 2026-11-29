@@ -15,7 +15,7 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/ext4_efi.h>
 
-#define EFI_SITES 588
+#define EFI_SITES 592
 #define EFI_PLANS 64
 struct efi_plan { u32 call, site, occurrence; u64 context; bool hit, blocked; };
 struct efi_session {

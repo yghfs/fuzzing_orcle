@@ -279,6 +279,8 @@ int main(void)
   assert(!ct_kcov_saturated);
   assert(ct_kcov_count == 3);
   assert(ct_kcov_raw_count == 5);
+  /* The spool is fed through a buffer; drain it before inspecting the format. */
+  assert(ct_kcov_flush() == 0);
   assert(lseek(fileno(ct_kcov_spool), 0, SEEK_SET) == 0);
   assert(read(fileno(ct_kcov_spool), token, sizeof(token)) == (ssize_t)sizeof(token));
   assert(token[0] == 11 && token[1] == 3);
@@ -321,6 +323,7 @@ int main(void)
   assert(!ct_kcov_saturated);
   assert(ct_kcov_count == 4);
   assert(ct_kcov_raw_count == raw);
+  assert(ct_kcov_flush() == 0);
   assert(lseek(fileno(ct_kcov_spool), 0, SEEK_SET) == 0);
   assert(read(fileno(ct_kcov_spool), feature, sizeof(feature)) == (ssize_t)sizeof(feature));
   assert(feature[0] == 11 && feature[1] == 0);
