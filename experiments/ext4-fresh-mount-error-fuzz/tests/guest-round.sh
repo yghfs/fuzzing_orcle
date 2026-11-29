@@ -1,0 +1,173 @@
+#!/bin/sh
+# Execute one (program, fault plan) variant against a pristine ext4 image.
+#
+# Fresh-mount contract:
+#   base image -> fresh copy -> losetup -> mount -> seed tree -> snapshots ->
+#   trace window -> workload (EFI session) -> snapshots -> umount -> e2fsck.
+# Nothing survives between variants: no accumulated directory tree, no dirty
+# journal, no EXT4_ERROR_FS state, no learned inode identities.
+#
+# The artifact layout is the counter-trace experiment's layout, so its
+# trajectory/checker analyzers apply unchanged, plus fresh-mount evidence:
+# image.sha256, e2fsck.txt, umount.txt, seed-*.json.
+set -u
+out=$1
+program=$2
+base_image=$3
+run=$4
+limit=$5
+uuid=$6
+hash_seed=$7
+
+mnt=/mnt/fuzz
+img=$out/image.ext4
+trace=/sys/kernel/tracing
+mkdir -p "$out/coverage" "$mnt"
+
+fail()
+{
+  echo "$*" > "$out/harness-error.txt"
+  echo "harness_error=$*"
+  exit 70
+}
+
+echo 0 > "$trace/tracing_on" 2>/dev/null || true
+echo 0 > "$trace/events/raw_syscalls/sys_enter/filter" 2>/dev/null || true
+echo 0 > "$trace/events/raw_syscalls/sys_exit/filter" 2>/dev/null || true
+echo > "$trace/trace" 2>/dev/null || true
+cat /proc/sys/kernel/random/boot_id > "$out/boot-id.txt"
+
+# 1. Pristine copy of the campaign base image.
+cp "$base_image" "$img" || fail cp_image
+sha256sum "$img" | cut -d' ' -f1 > "$out/image.sha256"
+loop=$(losetup --find --show "$img") || fail losetup
+devname=$(basename "$loop")
+echo "$loop" > "$out/loop-device.txt"
+trap 'umount "$mnt" 2>/dev/null; losetup -d "$loop" 2>/dev/null' EXIT
+
+mount -t ext4 "$loop" "$mnt" || fail mount
+stat -c '%d' "$mnt" > "$out/target-device.txt"
+stat -L -c '%t %T' "$loop" > "$out/device-numbers.txt"
+
+# 2. Fresh seed tree. These are the names syzkaller's filename generator can
+#    reach, so an unmodified program still finds plausible regular files.
+mkdir -p "$mnt/file0" "$mnt/file1" "$mnt/file2" "$mnt/file3" \
+         "$mnt/dir0" "$mnt/empty0" "$mnt/srcdir" "$mnt/dstdir" || fail seed_dirs
+for name in file0/file0 file1/data dir0/file0 source replacement exchange0 exchange1; do
+  printf 'counter-trace-seed\n' > "$mnt/$name" || fail seed_files
+done
+sync
+
+stable()
+{
+  source=$1
+  dest=$2
+  for attempt in $(seq 1 30); do
+    sh -c 'echo "CT_PHASE phase=BEGIN source=stable_snapshot target_pid=$$ id=snapshot-$$" > /sys/kernel/tracing/trace_marker; exec cat "$1"' sh "$source" > "$dest" &
+    observer=$!
+    wait "$observer"
+    echo "CT_PHASE phase=END source=stable_snapshot target_pid=$observer id=snapshot-$observer" > "$trace/trace_marker"
+    if grep -q '"valid":true' "$dest" && grep -q '"namespace_valid":true' "$dest" && grep -q '"relations_valid":true' "$dest"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# Open and close the counter window only from an idle trace state. A writer
+# already in flight at either boundary looks like an unpaired scope to the
+# checker, so retry instead of accepting a torn boundary.
+wait_idle()
+{
+  for wait in $(seq 1 50); do
+    if grep -q '"active":0' "/sys/fs/ext4/$devname/counter_trace_state"; then return 0; fi
+    sleep 0.01
+  done
+  return 1
+}
+
+start_window()
+{
+  for attempt in $(seq 1 10); do
+    wait_idle || true
+    echo 0 > "$trace/tracing_on"
+    echo > "$trace/trace"
+    echo 1 > "$trace/tracing_on"
+    cat "/sys/fs/ext4/$devname/counter_trace_state" > "$1"
+    if grep -q '"active":0' "$1"; then return 0; fi
+  done
+  return 1
+}
+
+end_window()
+{
+  for attempt in $(seq 1 10); do
+    wait_idle || true
+    cat "/sys/fs/ext4/$devname/counter_trace_state" > "$1"
+    if grep -q '"active":0' "$1"; then return 0; fi
+  done
+  return 1
+}
+
+# 3. The window opens on the freshly mounted, freshly populated image.
+start_window "$out/target-start.json" || echo start_active > "$out/boundary-issue.txt"
+stable "/sys/fs/ext4/$devname/counter_snapshot" "$out/target-before.json" || echo before_unstable > "$out/snapshot-issue.txt"
+# Sample the model counters after the snapshot: the scan itself increments
+# them, and sampling ahead of it keeps that contribution out of the delta.
+cat "/sys/kernel/debug/ext4/$devname/invariant_summary" > "$out/invariant-before.txt" 2>/dev/null || true
+stat -L -c '{"dev":%d,"ino":%i,"nlink":%h,"size":%s}' "$mnt/file0/file0" > "$out/seed-before.json" 2>/dev/null || true
+seed_dev=$(stat -L -c '%d' "$mnt/file0/file0" 2>/dev/null || echo 0)
+seed_ino=$(stat -L -c '%i' "$mnt/file0/file0" 2>/dev/null || echo 0)
+
+dmesg > "$out/dmesg-before.txt" 2>&1 || true
+
+# 4. Run the variant.
+(
+  cd "$mnt" || exit 71
+  CT_ROOT="$mnt" CT_PROGRAM_ID=p CT_CALL_PREFIX="r$run" CT_COVERAGE_DIR="$out/coverage" \
+  CT_KCOV_ENTRIES=1048576 CT_KCOV_FEATURE_SET=1 \
+  EFI_RUN_ID="$run" EFI_PLAN="$out/plan.txt" EFI_RESULT="$out/session.txt" \
+  EFI_SEED_REFERENCE="$mnt/file0/file0" EFI_SEED_DEVICE="$seed_dev" EFI_SEED_INODE="$seed_ino" \
+    timeout -k 2 "$limit" "$program" > "$out/workload.txt" 2>&1
+)
+rc=$?
+echo "$rc" > "$out/exit-code.txt"
+
+# 5. Close the window on the same mount, then destroy it.
+cat "/sys/kernel/debug/ext4/$devname/invariant_summary" > "$out/invariant-after.txt" 2>/dev/null || true
+stat -L -c '{"dev":%d,"ino":%i,"nlink":%h,"size":%s}' "$mnt/file0/file0" > "$out/seed-after.json" 2>/dev/null || true
+stable "/sys/fs/ext4/$devname/counter_snapshot" "$out/target-after.json" || echo after_unstable >> "$out/snapshot-issue.txt"
+end_window "$out/target-end.json" || echo end_active >> "$out/boundary-issue.txt"
+echo 0 > "$trace/tracing_on"
+cat "$trace/trace" > "$out/trace.txt"
+for cpu in "$trace"/per_cpu/cpu*; do
+  cat "$cpu/stats" > "$out/$(basename "$cpu")-stats.txt" 2>/dev/null || true
+done
+dmesg > "$out/dmesg.txt" 2>&1 || true
+
+# 6. Tear the mount down. A workload that left an fd on a deleted inode cannot
+# be forced out with a plain umount; record which path was needed.
+if umount "$mnt"; then
+  echo plain_ok > "$out/umount.txt"
+else
+  echo "plain_failed errno=$?" > "$out/umount.txt"
+  umount -l "$mnt" 2>/dev/null || true
+  echo lazy_detach >> "$out/umount.txt"
+fi
+sync
+trap - EXIT
+if ! losetup -d "$loop" 2>/dev/null; then
+  echo "loop_busy $loop" >> "$out/umount.txt"
+  for attempt in $(seq 1 100); do
+    losetup -d "$loop" 2>/dev/null && break
+    sleep 0.05
+  done
+fi
+
+# 7. Offline oracle: a clean mount must remain clean, and an injected fault
+# that damaged on-disk state must be visible here too.
+e2fsck -fn "$img" > "$out/e2fsck.txt" 2>&1
+echo "e2fsck_rc=$?" >> "$out/e2fsck.txt"
+rm -f "$img"
+echo "efi_round=$run exit=$rc"

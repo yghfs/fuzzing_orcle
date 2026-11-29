@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "target": "linux/amd64",
+  "notes": [
+    "Exact syzkaller syscall names (including variant suffixes) are used, never expanded base names.",
+    "Every entry is rooted either at a directory fd opened on the mount (fd_dir) or at an fd derived from it, or at the workload cwd, which is the mount root. syzkaller's generator refuses absolute paths and leading '..', so a program cannot leave the freshly mounted image.",
+    "openat$dir and openat are the only producers of namespace resources; ioctl and fcntl entries are variants because syzkaller describes their commands as separate syscalls.",
+    "Groups are documentation plus the source of the 'mutating' requirement: a program that never changes namespace or inode/file state rarely reaches ext4 error paths, so at least one mutating call is required per program.",
+    "gate is the stricter requirement that makes error injection possible at all: ext4_efi_before only marks a site eligible after the same syscall window emitted an ext4 counter formula, and on a fresh image only namespace mutation (create/link/unlink/rename) reliably emits one. A program without a gate call generates coverage but zero injectable candidates, so generation retries until one is present.",
+    "utimensat is deliberately absent: syzkaller resolves its time argument through the time_usec/itimerval pseudo-types, which pull in getitimer/getrusage/getsockopt as call-level dependencies and would inject non-filesystem calls into every program. fchmodat/fchownat/fchmod/fchown still cover inode attribute updates."
+  ],
+  "groups": {
+    "producer": [
+      "openat$dir",
+      "openat"
+    ],
+    "namespace": [
+      "mkdirat",
+      "unlinkat",
+      "rmdir",
+      "renameat2",
+      "linkat",
+      "symlinkat",
+      "mknodat"
+    ],
+    "metadata": [
+      "statx",
+      "fchmodat",
+      "fchownat",
+      "faccessat2",
+      "readlinkat",
+      "getdents64",
+      "name_to_handle_at"
+    ],
+    "data": [
+      "close",
+      "read",
+      "write",
+      "pread64",
+      "pwrite64",
+      "lseek",
+      "ftruncate",
+      "fallocate",
+      "fsync",
+      "fdatasync",
+      "sync_file_range",
+      "copy_file_range",
+      "sendfile",
+      "fadvise64",
+      "flock"
+    ],
+    "inode": [
+      "fchmod",
+      "fchown",
+      "fstat"
+    ],
+    "xattr": [
+      "setxattr",
+      "getxattr",
+      "listxattr",
+      "removexattr",
+      "fsetxattr",
+      "fgetxattr",
+      "flistxattr",
+      "fremovexattr"
+    ],
+    "ioctl": [
+      "ioctl$FS_IOC_GETFLAGS",
+      "ioctl$FS_IOC_SETFLAGS",
+      "ioctl$FS_IOC_FIEMAP",
+      "ioctl$FS_IOC_SETVERSION",
+      "ioctl$FS_IOC_FSSETXATTR",
+      "ioctl$FITRIM"
+    ]
+  },
+  "mutating": [
+    "mkdirat",
+    "unlinkat",
+    "rmdir",
+    "renameat2",
+    "linkat",
+    "symlinkat",
+    "mknodat",
+    "fchmodat",
+    "fchownat",
+    "write",
+    "pwrite64",
+    "ftruncate",
+    "fallocate",
+    "sync_file_range",
+    "copy_file_range",
+    "sendfile",
+    "fchmod",
+    "fchown",
+    "setxattr",
+    "removexattr",
+    "fsetxattr",
+    "fremovexattr",
+    "ioctl$FS_IOC_SETFLAGS",
+    "ioctl$FS_IOC_SETVERSION",
+    "ioctl$FS_IOC_FSSETXATTR",
+    "ioctl$FITRIM"
+  ],
+  "gate": [
+    "mkdirat",
+    "unlinkat",
+    "rmdir",
+    "renameat2",
+    "linkat",
+    "symlinkat",
+    "mknodat"
+  ]
+}

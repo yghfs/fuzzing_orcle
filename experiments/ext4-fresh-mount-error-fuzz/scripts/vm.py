@@ -1,0 +1,167 @@
+"""QEMU guest for the fresh-mount experiment: boot, tooling, image, rounds."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path('/home/ikun/fuzzing-orcle')
+HERE = Path(__file__).resolve().parents[1]
+KERNEL = ROOT / 'experiments/ext4-counter-trace-fault-injection/build/linux-error-site-trace/arch/x86/boot/bzImage'
+ROOTFS = ROOT / 'work/debian-normal.img'
+KEY = ROOT / 'work/debian.id_rsa'
+GUEST_ROOT = '/tmp/fm'
+
+# Trace events needed by the counter-trace analyzers and by EFI itself.
+SETUP = '''set -eu
+mkdir -p /sys/kernel/debug /sys/kernel/tracing /mnt/fuzz /tmp/fm/workloads
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null || true
+echo 0 > /sys/kernel/tracing/tracing_on
+echo global > /sys/kernel/tracing/trace_clock
+echo 65536 > /sys/kernel/tracing/buffer_size_kb
+echo 1 > /sys/kernel/tracing/events/ext4_counter/ext4_counter_event/enable
+echo 1 > /sys/kernel/tracing/events/ext4_efi/efi_site/enable
+echo 1 > /sys/kernel/tracing/events/ext4_efi/efi_formula/enable
+echo 1 > /sys/kernel/tracing/events/raw_syscalls/sys_enter/enable
+echo 1 > /sys/kernel/tracing/events/raw_syscalls/sys_exit/enable
+rm -rf /tmp/fm/round-* /tmp/fm/*.ext4
+cat /proc/sys/kernel/random/boot_id
+uname -r
+which losetup mkfs.ext4 e2fsck
+
+
+'''
+
+BASE_IMAGE = '''set -eu
+# mke2fs stamps s_mkfs_time / s_wtime / inode times, so without a fixed clock
+# two formats of the same parameters differ. E2FSPROGS_FAKE_TIME (e2fsprogs
+# >= 1.46) pins that clock and makes the image bit-reproducible.
+export E2FSPROGS_FAKE_TIME=1700000000
+# Fixed uuid and dir hash seed make mke2fs bit-reproducible, so every fresh
+# mount starts from the same on-disk state. ^orphan_file matches the checker's
+# workload assumptions (the counter-trace experiment formats the same way).
+# Two independent formats are compared before the image is used: the "same
+# image for every variant" premise is checked, not assumed.
+format_one() {
+  rm -f "$1"
+  dd if=/dev/zero of="$1" bs=1M count=64 status=none
+  mke2fs -q -F -t ext4 -b 4096 -N 4096 -O ^orphan_file -U {uuid} \\
+    -E hash_seed={hash_seed},lazy_itable_init=0,lazy_journal_init=0 "$1"
+  sync
+  sha256sum "$1" | cut -d' ' -f1
+}
+first=$(format_one /tmp/fm/base.ext4)
+second=$(format_one /tmp/fm/base-verify.ext4)
+rm -f /tmp/fm/base-verify.ext4
+if [ "$first" != "$second" ]; then
+  echo "mke2fs is not reproducible: $first != $second" >&2
+  exit 3
+fi
+echo "sha256=$first"
+echo "verify_sha256=$second"
+'''
+
+
+class Guest:
+    def __init__(self, run, port=11899, memory=2048, cpus=2):
+        self.run = Path(run)
+        self.run.mkdir(parents=True, exist_ok=True)
+        self.port = port
+        self.memory = memory
+        self.cpus = cpus
+        self.process = None
+        self.control = Path(tempfile.mkdtemp(prefix='fuzz-ssh-')) / 'cm.sock'
+        self.options = ['-i', str(KEY), '-p', str(port), '-o', 'BatchMode=yes',
+                        '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
+                        '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
+                        '-o', 'ControlMaster=auto', '-o', f'ControlPath={self.control}',
+                        '-o', 'ControlPersist=1800']
+
+    # -- transport ---------------------------------------------------------
+    def ssh(self, text, timeout=600, check=False):
+        result = subprocess.run(['ssh', *self.options, 'root@127.0.0.1', text],
+                                capture_output=True, text=True, timeout=timeout)
+        if check and result.returncode:
+            raise RuntimeError(f'guest command failed ({result.returncode}): {text}\n'
+                               f'{result.stdout}\n{result.stderr}')
+        return result
+
+    def _copy_options(self):
+        options = list(self.options)
+        options[options.index('-p')] = '-P'
+        return options
+
+    def copy_in(self, source, dest, timeout=300):
+        subprocess.run(['scp', '-q', *self._copy_options(), str(source),
+                        f'root@127.0.0.1:{dest}'], check=True, timeout=timeout)
+
+    def copy_out(self, source, dest, timeout=300):
+        dest = Path(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['scp', '-q', '-r', *self._copy_options(),
+                        f'root@127.0.0.1:{source}', str(dest)], check=True, timeout=timeout)
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self):
+        image = self.run / 'root.qcow2'
+        subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'raw',
+                        '-b', str(ROOTFS), str(image)], check=True)
+        self.log = (self.run / 'serial.log').open('w')
+        self.process = subprocess.Popen([
+            'qemu-system-x86_64', '-machine', 'q35,accel=tcg', '-cpu', 'qemu64',
+            '-m', str(self.memory), '-smp', str(self.cpus), '-kernel', str(KERNEL),
+            '-drive', f'file={image},format=qcow2,if=virtio',
+            '-netdev', f'user,id=n0,hostfwd=tcp:127.0.0.1:{self.port}-:22',
+            '-device', 'virtio-net-pci,netdev=n0',
+            '-append', 'root=/dev/vda rw console=ttyS0 net.ifnames=0',
+            '-display', 'none', '-monitor', 'none', '-serial', 'stdio'],
+            stdout=self.log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError('QEMU exited during boot; see serial.log')
+            if self.ssh('test -e /sys/kernel/debug/ext4_efi/session', timeout=20).returncode == 0:
+                return
+            time.sleep(2)
+        raise TimeoutError('guest did not expose the EFI session')
+
+    def setup(self):
+        result = self.ssh(SETUP, check=True)
+        (self.run / 'guest-setup.txt').write_text(result.stdout + result.stderr)
+        self.copy_in(HERE / 'tests/guest-round.sh', f'{GUEST_ROOT}/round.sh')
+        return result.stdout
+
+    def make_base_image(self, uuid, hash_seed):
+        """Create the one pristine image every variant is a byte copy of."""
+        script = BASE_IMAGE.replace('{uuid}', uuid).replace('{hash_seed}', hash_seed)
+        result = self.ssh(script, check=True, timeout=600)
+        fields = dict(line.split('=', 1) for line in result.stdout.split() if '=' in line)
+        digest = fields.get('sha256', '')
+        if len(digest) != 64:
+            raise RuntimeError(f'unexpected base image digest: {result.stdout!r}')
+        if fields.get('verify_sha256') != digest:
+            raise RuntimeError(f'base image is not reproducible: {result.stdout!r}')
+        (self.run.parent / 'base-image.txt').write_text(
+            f'path={GUEST_ROOT}/base.ext4\nsha256={digest}\n'
+            f'verify_sha256={fields["verify_sha256"]}\n'
+            f'uuid={uuid}\nhash_seed={hash_seed}\n')
+        return digest
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.ssh('systemctl poweroff', timeout=20)
+            try:
+                self.process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=10)
+        try:
+            self.log.close()
+        except Exception:
+            pass
+        subprocess.run(['ssh', *self.options, '-O', 'exit', 'root@127.0.0.1'],
+                       capture_output=True, timeout=15)
+        shutil.rmtree(self.control.parent, ignore_errors=True)
