@@ -166,6 +166,30 @@ def reconcile_session(session, outcomes, joint, plan, run, calls):
     return issues
 
 
+# Blockers that report the defect itself rather than a problem with the
+# execution. When one of them is present, the trajectory is expected to be
+# discontinuous: the injected fault left the filesystem mid-update, so two
+# snapshots taken around the interval legitimately disagree, and the episode
+# that straddles them cannot be verified. Treating that disagreement as a
+# harness failure marks the round unusable and throws away the coverage it
+# reached -- in the 3-hour fresh-mount run of 2026-11-30, 56 rounds that each
+# carried an invariant violation and an e2fsck problem were discarded this way.
+DEFECT_BLOCKERS = ('confirmed_mismatch', 'object_postcondition_or_relation_mismatch',
+                   'unrecovered_final_gap')
+# What a torn update does to the evidence, not to the filesystem.
+CONSEQUENCE_BLOCKERS = ('trajectory_snapshot_discontinuity',
+                        'single_writer_unverified_episode')
+
+
+def expected_consequences(blockers):
+    """Blockers that are a consequence of the defect rather than of the harness."""
+    reasons = {blocker.split(':')[-1] for blocker in blockers}
+    if not reasons & set(DEFECT_BLOCKERS):
+        return []
+    return [blocker for blocker in blockers
+            if blocker.split(':')[-1] in CONSEQUENCE_BLOCKERS]
+
+
 def classify_blockers(blockers, snapshot_blind):
     """Split checker blockers into round defects and evidence-integrity failures.
 
@@ -174,19 +198,26 @@ def classify_blockers(blockers, snapshot_blind):
     a derived counter gap that never closed before the program ended. The
     last one is how a failed ``mkdir`` that still published its dirent shows
     up once the operation exits; treating it as "incomplete" would abort the
-    campaign on the finding it was looking for. Only the remaining blockers
-    (invalid trace, missing confirmation, unverified episode) mark the round
-    as unusable, and a blind snapshot excuses the single-writer one because
-    the injection itself caused that blindness.
+    campaign on the finding it was looking for.
+
+    Those defect blockers also excuse the two blockers that describe the same
+    torn state from the evidence side: a snapshot discontinuity across the
+    interval in which the operation failed, and the resulting unverified
+    single-writer episode. Both are what a successful injection looks like, so
+    they are reported (``expected_consequences``) but do not mark the round
+    unusable. Only the remaining blockers (invalid trace, missing confirmation,
+    an unverified episode with no defect blocker to explain it) do, and a blind
+    snapshot excuses the single-writer one because the injection itself caused
+    that blindness.
     """
+    excused = set(expected_consequences(blockers))
     issues, confirmed = [], False
     for blocker in blockers:
         reason = blocker.split(':')[-1]
-        if reason in ('confirmed_mismatch', 'object_postcondition_or_relation_mismatch'):
+        if reason in DEFECT_BLOCKERS:
             confirmed = True
             continue
-        if reason == 'unrecovered_final_gap':
-            confirmed = True
+        if blocker in excused:
             continue
         if snapshot_blind and reason == 'single_writer_unverified_episode':
             continue
@@ -352,6 +383,7 @@ def analyze_round(folder, metadata, policies, plan, run):
                   mount_dirty_before=mount_dirty_before,
                   kernel_diagnostics=diagnostics, checker_passed=checker['passed'],
                   checker_blockers=checker['blockers'],
+                  checker_excused_blockers=expected_consequences(checker['blockers']),
                   checker_classifications=checker['classification_counts'],
                   fault_return_is_not_a_bug=True)
     mapping = {s['site_id']:s for s in json.loads((folder.parent.parent/'sites.json').read_text())['sites']}

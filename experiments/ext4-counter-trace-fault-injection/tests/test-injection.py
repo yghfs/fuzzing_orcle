@@ -15,7 +15,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT/'scripts'))
 from efi_feedback import (trajectory, mutate, identity, plan_text, reconcile_session,
                           result_class, invariant_delta, classify_blockers,
-                          snapshot_mismatches)
+                          expected_consequences, snapshot_mismatches)
 from efi_program import runtime
 from efi_source_audit import apply_layer, audit_tree
 spec = importlib.util.spec_from_file_location('runner', PROJECT/'scripts/run-campaign.py')
@@ -179,6 +179,30 @@ class GateTests(unittest.TestCase):
         self.assertEqual(classify_blockers(['target:single_writer_unverified_episode'], True), ([], False))
         self.assertEqual(classify_blockers(['target:single_writer_unverified_episode'], False),
                          (['checker:target:single_writer_unverified_episode'], False))
+
+    def test_discontinuity_is_excused_only_with_a_defect_blocker(self):
+        # A torn update makes the two snapshots around the interval disagree:
+        # that is the defect's own signature, not a broken round.
+        issues, confirmed = classify_blockers(
+            ['target:trajectory_snapshot_discontinuity',
+             'target:single_writer_unverified_episode',
+             'target:unrecovered_final_gap', 'target:confirmed_mismatch'], False)
+        self.assertEqual(issues, [])
+        self.assertTrue(confirmed)
+        # Without a defect blocker the same evidence means the trace cannot
+        # establish what happened, so the round stays unusable.
+        issues, confirmed = classify_blockers(
+            ['target:trajectory_snapshot_discontinuity',
+             'target:single_writer_unverified_episode'], False)
+        self.assertEqual(issues, ['checker:target:trajectory_snapshot_discontinuity',
+                                  'checker:target:single_writer_unverified_episode'])
+        self.assertFalse(confirmed)
+        # An unrelated evidence failure is never excused.
+        issues, _ = classify_blockers(
+            ['target:confirmed_mismatch', 'target:invalid_trace'], False)
+        self.assertEqual(issues, ['checker:target:invalid_trace'])
+        self.assertEqual(expected_consequences(
+            ['target:confirmed_mismatch', 'target:invalid_trace']), [])
 
 
 class ExpressionTests(unittest.TestCase):

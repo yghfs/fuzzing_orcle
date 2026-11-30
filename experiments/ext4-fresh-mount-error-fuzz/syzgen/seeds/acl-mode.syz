@@ -1,0 +1,22 @@
+# Seed for acl_mode_consistency: chmod on a file that carries a POSIX ACL.
+#
+# The model fires only when ext4_setattr's chmod succeeded at the inode level
+# but posix_acl_chmod then failed (fs/ext4/inode.c:5542), i.e. the on-disk mode
+# and the ACL's mask now disagree. Before that call site is reachable the inode
+# must carry an xattr-based ACL; the 2026-11-30 campaign had zero checks here
+# because no program ever created one.
+#
+# The value is a POSIX_ACL_XATTR_VERSION=2 header (LE u16) followed by three
+# ACCESS_ACL entries: USER_OBJ perm 6, GROUP_OBJ perm 4, OTHER perm 4, each
+# with id 0xffffffff. 30 bytes total.
+r0 = openat$dir(0xffffffffffffff9c, &(0x7f0000000000)='./\x00', 0x10000, 0x0)
+r1 = openat(r0, &(0x7f0000000040)='file0/file0\x00', 0x2, 0x0)
+fsetxattr(r1, &(0x7f0000000080)=@known='system.posix_acl_access\x00', &(0x7f00000000c0)='\x02\x00\x01\x00\x06\x00\x00\x00\xff\xff\xff\xff\x20\x00\x04\x00\x04\x00\x00\x00\xff\xff\xff\xff\x10\x00\x04\x00', 0x1e, 0x0)
+fchmod(r1, 0x1ff)
+fchown(r1, 0x0, 0x0)
+fchmod(r1, 0x1a4)
+fchmodat(r0, &(0x7f0000000100)='file0/file0\x00', 0x180)
+fgetxattr(r1, &(0x7f0000000140)=@known='system.posix_acl_access\x00', &(0x7f0000000180), 0x100)
+fsync(r1)
+close(r1)
+close(r0)

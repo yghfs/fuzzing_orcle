@@ -44,6 +44,24 @@ var sharedContentionSeed []byte
 //go:embed seeds/file-state.syz
 var fileStateSeed []byte
 
+// A fourth prior covers the inode-attribute and xattr paths. Without it the
+// choice table only ever grows namespace programs, so the exits inside
+// ext4_setattr and the xattr helpers are never reached -- 37 of the 40
+// checkable exits that share a function with a checker hook stayed unproposed
+// for the whole 3-hour run on 2026-11-29.
+//
+//go:embed seeds/inode-attr.syz
+var inodeAttrSeed []byte
+
+// A fifth prior covers the ioctl-side error paths. Without it the choice table
+// never selects the EXT4_IOC_* / FS_IOC_* commands even though the allowlist
+// admits them: BuildChoiceTable is biased by the seed corpus, and none of the
+// other four seeds contains an ioctl. The 2026-11-30 run of 30 executions
+// generated zero ioctl calls for exactly this reason.
+//
+//go:embed seeds/ioctl.syz
+var ioctlSeed []byte
+
 type syscallConfig struct {
 	Schema   int                 `json:"schema"`
 	Target   string              `json:"target"`
@@ -96,7 +114,7 @@ func sampleLength(r *rand.Rand, mode string, low, high int) int {
 // syscall into a program the runtime does not understand.
 func seedPrograms(target *prog.Target, enabled map[*prog.Syscall]bool) []*prog.Prog {
 	var built []*prog.Prog
-	for _, data := range [][]byte{namespaceSeed, sharedContentionSeed, fileStateSeed} {
+	for _, data := range [][]byte{namespaceSeed, sharedContentionSeed, fileStateSeed, inodeAttrSeed, ioctlSeed} {
 		p, err := target.Deserialize(data, prog.Strict)
 		must(err)
 		for _, call := range p.Calls {

@@ -41,14 +41,15 @@ BASE_IMAGE = '''set -eu
 # >= 1.46) pins that clock and makes the image bit-reproducible.
 export E2FSPROGS_FAKE_TIME=1700000000
 # Fixed uuid and dir hash seed make mke2fs bit-reproducible, so every fresh
-# mount starts from the same on-disk state. ^orphan_file matches the checker's
-# workload assumptions (the counter-trace experiment formats the same way).
+# mount starts from the same on-disk state. The feature list is a parameter so
+# the quota / inline_data / ea_inode variants stay reproducible the same way;
+# with no extra features it is exactly the counter-trace image (^orphan_file).
 # Two independent formats are compared before the image is used: the "same
 # image for every variant" premise is checked, not assumed.
 format_one() {
   rm -f "$1"
   dd if=/dev/zero of="$1" bs=1M count=64 status=none
-  mke2fs -q -F -t ext4 -b 4096 -N 4096 -O ^orphan_file -U {uuid} \\
+  mke2fs -q -F -t ext4 -b 4096 -N 4096 -O {features} -U {uuid} \\
     -E hash_seed={hash_seed},lazy_itable_init=0,lazy_journal_init=0 "$1"
   sync
   sha256sum "$1" | cut -d' ' -f1
@@ -63,6 +64,22 @@ fi
 echo "sha256=$first"
 echo "verify_sha256=$second"
 '''
+
+# Feature set of the campaign image. Kept as a module constant, not a default
+# argument, so the value that produced base sha256 9e77fcb6... stays legible in
+# one place. `quota` is what unblocks the 51% of guard failures attributed to
+# sb_any_quota_loaded in the 2026-11-30 trace; `orphan_file` is disabled because
+# the checker formats the same way and its model would otherwise never run.
+BASE_FEATURES = '^orphan_file'
+# Feature sets worth an A/B. Each changes base sha256, so a campaign using one
+# is not comparable to a campaign using the default.
+FEATURE_SETS = {
+    'default': BASE_FEATURES,
+    'quota': '^orphan_file,quota',
+    'inline': '^orphan_file,inline_data',
+    'ea_inode': '^orphan_file,ea_inode',
+    'orphan': 'orphan_file',
+}
 
 
 class Guest:
@@ -134,9 +151,18 @@ class Guest:
         self.copy_in(HERE / 'tests/guest-round.sh', f'{GUEST_ROOT}/round.sh')
         return result.stdout
 
-    def make_base_image(self, uuid, hash_seed):
-        """Create the one pristine image every variant is a byte copy of."""
-        script = BASE_IMAGE.replace('{uuid}', uuid).replace('{hash_seed}', hash_seed)
+    def make_base_image(self, uuid, hash_seed, features=None):
+        """Create the one pristine image every variant is a byte copy of.
+
+        ``features`` selects an mke2fs feature set from ``FEATURE_SETS``. The
+        default is the campaign image; any other value changes the digest, so
+        the reason is written to base-image.txt and a caller can tell the two
+        apart later without re-running mke2fs.
+        """
+        features = features or BASE_FEATURES
+        script = (BASE_IMAGE.replace('{uuid}', uuid)
+                  .replace('{hash_seed}', hash_seed)
+                  .replace('{features}', features))
         result = self.ssh(script, check=True, timeout=600)
         fields = dict(line.split('=', 1) for line in result.stdout.split() if '=' in line)
         digest = fields.get('sha256', '')
@@ -147,7 +173,7 @@ class Guest:
         (self.run.parent / 'base-image.txt').write_text(
             f'path={GUEST_ROOT}/base.ext4\nsha256={digest}\n'
             f'verify_sha256={fields["verify_sha256"]}\n'
-            f'uuid={uuid}\nhash_seed={hash_seed}\n')
+            f'uuid={uuid}\nhash_seed={hash_seed}\nfeatures={features}\n')
         return digest
 
     def stop(self):

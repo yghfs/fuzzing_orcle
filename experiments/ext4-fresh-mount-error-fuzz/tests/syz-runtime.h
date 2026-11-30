@@ -261,8 +261,8 @@ static int ct_name_prefix(const char *name, const char *prefix)
 
 /* Calls that act on a regular file through a plain fd and therefore use the
  * stable fallback when the generated resource is invalid. The ioctl variants
- * are deliberately absent: they must keep a directory fd when the program
- * opened one, so they get identity but no repair. */
+ * are handled separately in ct_repair_fd: they must keep a directory fd when
+ * the program opened one, but a dangling fd must still be repaired. */
 static int ct_data_fd_call(const char *name)
 {
   return !strcmp(name, "write") || !strcmp(name, "pwrite64") ||
@@ -488,6 +488,18 @@ static int ct_reserved_fd(int fd)
 
 static long ct_repair_fd(const char *name, long fd, int *repaired)
 {
+  if (ct_name_prefix(name, "ioctl$")) {
+    /* An ioctl takes its fd in arg0 and is valid on both regular files and
+     * directories: FITRIM wants the mount root, the FS_IOC_* family wants the
+     * file it inspects. So keep *any* live descriptor and only replace a
+     * dangling one. Before this branch existed 625 of 1,275 ioctl calls in the
+     * 2026-11-30 run (49%) died at fd lookup with EBADF, i.e. before ext4 ran
+     * at all, which is why every ioctl error point reported zero findings. */
+    if (fd >= 0 && fcntl((int)fd, F_GETFD) >= 0) return fd;
+    *repaired = 1;
+    ct_fd_repairs++;
+    return ct_stable_data_fd();
+  }
   if (!ct_data_fd_call(name)) return fd;
   if (ct_primary_data_call(name)) ct_data_calls++;
   /* A directory fd is valid for fsync/fdatasync, but data and inode

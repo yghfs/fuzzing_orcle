@@ -22,7 +22,7 @@ checker + 注入）。本实验复用后者的 kernel、EFI 会话协议、轨�
 | --- | --- | --- |
 | 文件系统状态 | 整个 campaign 一个持续挂载，根目录跨轮累积 | 每次执行一张新镜像、一次新挂载 |
 | 程序长度 | 固定 `-calls`，短程序用 `independent_fill` 补齐 | 每次从 `[min,max]` 采样，syzkaller 自己决定实际长度 |
-| syscall 集 | 21 个 | 48 个（见 `config/syscalls.json`，7 组） |
+| syscall 集 | 21 个 | 64 个（见 `config/syscalls.json`，7 组） |
 | splice | `Mutate(..., corpus=nil)`，splice 永不触发 | 传入 lane I 语料，splice 权重真正生效 |
 | 语料 | 只收"新 error 序列" | 双车道：lane I 收新覆盖输入，lane E 收新错误覆盖/错误序列 |
 | 覆盖反馈 | 无（只用 error 序列） | KCOV PC/edge 特征集，只由空计划执行更新 |
@@ -104,18 +104,150 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 
 按 EH-Fuzz 的贪心策略、以 program 为单位交替：
 
-1. 新 program 先做一次**空计划发现执行**（lane I）：拿到 KCOV 特征集、合资格错误点、
+1. 新 program 先做一次**空计划发现执行**（lane I）：拿到 KCOV 特征集、合资格错误点，
    以及该 program 可达的错误点列表；
-2. 对这个 program 连续做**错误变体**（lane E），每次取计划队列里的一个单点计划，
-   出现新 error coverage / 新错误序列就把新翻转出来的计划加入队列；
-3. 连续 `N` 次变体没有新 error coverage，就停止这个 program 的错误变异，回到第 1 步做输入变异。
-   `N = max(3, budget/10)`，可用 `--switch-after` 覆盖；
-4. 每个 program 最多跑 `--variants-per-program` 个变体。
+2. 对这个 program 连续做**错误变体**（lane E），每次取计划队列里的一个计划；
+3. 队列耗尽、达到变体上限、或 **该 program** 连续 `N` 次变体没有新 error coverage，
+   就停止它的错误变异，回到第 1 步做输入变异。`N` 就是 `--switch-after`；不传时
+   默认跟随 `--variants-per-program`，所以**建议显式传**（见"构建与运行"）。
 
-计划队列的排序：`(site_id, context)` 尚未被覆盖的候选排在前面，
-已被覆盖的排在后面——这是"先提升 error coverage"的直接实现。发现执行已经把自己
-到达的错误点登记为已覆盖，所以初始队列里所有候选都算"已覆盖"（顺序退化为计划
-字典序）；这条排序真正生效是在注入执行又走到**新**错误点、队列扩展出组合计划之后。
+> 2026-11-30 修正：`N` 原来是 **campaign 级**计数器，时间模式下硬编码为 3。
+> 结果是每个 program 的第三个变体就是它的最后一个：3 小时运行里 182/259 个
+> program 恰好停在 3 个变体，137 个有 ≥6 个候选点的 program 一共留下 1747 个
+> 候选点没试过。现在 `stagnant` 挂在 `Program` 上，默认切换阈值跟随
+> `--variants-per-program`。
+
+计划队列就是普通的 FIFO：发现执行结束后，按该 program 报告错误点的顺序为**每个可达
+错误点**生成一个单点计划，取队首执行；新生成的计划一律**追加到队尾**，和 syzkaller
+的语料队列一样。队列不做重排序、也不做过滤——排序意味着调度器已经知道哪个计划更有
+价值，那就不是 fuzzing，而是把测量结果写回搜索过程；过滤会让搜索一直围绕已知区域转。
+
+**每个可达错误点先各试一次**（`--cover-all-points`，默认开）。发现执行报了 15 个
+可达点、却在第 6 个变体就走，等于只测了它能触达的 40%，而且测到的永远是队列开头那
+几个——这正是"每个 program 都在那三个出口上打转"的成因。所以预算是
+`可达单点计划数 + --variants-per-program`：前面一整轮单点扫描，扫完再给
+`--variants-per-program` 次组合机会（否则单点扫描会把整个预算吃光，队尾的配对计划
+一次也轮不到）。扫描期间"没有新覆盖"本来就是瞄准已知出口的预期结果，stagnation 不
+能提前结束它；扫描结束那一刻计数器归零，组合阶段重新计时。`--no-cover-all-points`
+退回纯上限语义。
+
+`--modelled-sites`（默认 `588,589,590,591`，即 `add_dirent_to_buf` / `ext4_rmdir` /
+`__ext4_unlink` / `ext4_rename` 里的 `ext4_mark_inode_dirty`）**只用于报告分类**：
+`report.json` 把剩余未试计划拆成 `untried_modelled` / `untried_unmodelled`，因为两者
+的意义不同——前者是"确定会被 checker 看到的预算"，后者是"只能靠 e2fsck 兜住的预算"。
+未建模的出口不是坏计划，只是它的缺陷需要离线 oracle 才能确认。
+
+> 2026-11-30 剪枝实验（已撤销）：中间版本曾只围绕 588/589/590 造计划，理由是
+> "618 次不含这四个站点的注入零缺陷"。那个理由有循环论证——618 次是在**已经按
+> modelled 排序**的队列里跑出来的，未建模站点拿到的变体数本来就被压低了。撤销后
+> 的 26 次执行对照（seed 7）直接否定了它：13 个未建模计划贡献了 **48 个新错误点**
+> （全部 69 个的 70%），10 个含 modelled 站点的计划只贡献 21 个。缺陷（8 条）确实
+> 只出现在 modelled 计划上，但错误覆盖——Lane E 的准入信号——主要来自未建模出口。
+> 剪掉它们等于砍掉大部错误覆盖，且让"未建模出口能否产出缺陷"这个问题永远无解。
+
+组合计划的生成不再依赖"这一轮有没有新增覆盖"：每次 lane E 执行后都会把当前计划
+与每个可达候选点配对，追加到队尾。3 小时运行里 836 个计划只有 20 个是双点，正是
+因为旧逻辑只在 `novel` 时才扩展队列，而 631 次零产出注入永远不产生子计划——恰恰是
+"两个出口同时失败"这类缺陷最需要组合。
+
+## 缺陷计数
+
+`report.json` 给出三个必须分开读的口径：
+
+| 字段 | 含义 | 2026-11-30 实测 |
+|---|---|---|
+| `findings` | 每次执行的记录 | 485 |
+| `defects` | 按 `(e2fsck 类, checker 模型)` 去重 | 15 |
+| `root_causes` | 按 `(site_id, 签名)` 去重 | 40 |
+| `redundant_findings` | 有 finding 但没证明任何新根因 | 470 |
+
+签名相同但出现在两个不同出口上算两个根因：`add_dirent_to_buf` 和 `ext4_rmdir`
+都能留下错误的父目录 link count，但它们不是同一个缺陷。
+
+`--confirm-findings N` 在 campaign 结束后对每个缺陷签名重放 N 次，写
+`confirmation.json`（`reproduced/repeats`）。finding 本身都是单次执行，能否复现
+决定了后续该查 ext4 还是查注入契约。
+
+### 根因耗尽摘除（`--pair-stale-after`，默认 12）
+
+2026-11-30 那轮 1,566 次注入只落在 79 个 `(site_id, context)` 上（19.8× 重放），
+其中 53 个点**整轮从未产出任何 finding**，占了 629 次注入（40%）。这些点的故障
+checker 和 e2fsck 都不说话，继续给它们预算只是把"162 findings/小时"这个数字做大。
+
+规则：某个 `(site_id, context)` 累计注入 `--pair-stale-after` 次仍没有产出过任何
+根因，就从所有 program 的计划队列里摘掉（`retire_pairs`）。**已经产出过根因的点
+永远不退休**——588 的第 4 个签名要到第 103 次注入才出现，一个"连续 N 次无新根因"
+的规则会把它连同另外 12 个根因一起杀掉。
+
+参数是用 `scripts/replay_dedup.py` 在真实数据上回放选出来的，不是估的：
+
+```
+$ python3 -I scripts/replay_dedup.py results/fm-ioctl-20261130-1230 --sweep 4,8,12,16
+
+stale_after  injections  kept  findings  sigs  roots_lost
+          4        1010   64%       595    15           3
+          8        1112   71%       601    15           1
+         12        1166   74%       604    15           0
+         16        1205   77%       604    15           0
+```
+
+12 是能保证"零根因损失"的最小值：注入降 26%，15 个签名和 40 个根因一个不少。
+`--mode pair`（连续 N 次无新根因即退休）作为被否决的方案保留在脚本里，它在
+`stale_after=8` 时把注入砍到 25% 却**丢掉 13 个根因**。
+
+### 组合扇出（`--combo-fanout`，默认 8）
+
+组合计划只占 9% 的执行（145/1,574）却产出 49% 的 finding（238/485），所以生成器
+留着；扇出上限只是防止单个点被无限配对。**它不约束单点扫描**：2026-11-30 那轮
+24 个"可达但从未注入"的点里有 15 个位于候选列表第 8 位之后，扇出若也作用于扫描，
+盲区只会更大。这一点写在 `tests/test-ledger.py` 里守着。
+
+## 拦截漏斗
+
+`report.json` 的 `funnel` 把"到达一个出口"到"故障真的注入"之间的五段全部记下来，
+每段按 `(site_id, context)` 去重并在整个 campaign 上取并集：
+
+```
+reached -> supported -> gate_open -> candidate -> injected
+```
+
+2026-11-30 那轮是 `1,017 -> 194 -> 191 -> 103 -> 79`。"我们触达了 1,017 个错误点"
+和"我们能在 79 个点上注入"都是真的，只有后者描述这个 campaign 能做什么。
+
+`guard_blocked` 按 guard 表达式归类，说明每类拦了多少：
+
+| 类别 | 含义 | 该怎么做 |
+|---|---|---|
+| `unsupported_contract` | guard 就是字面量 `false` | 36 个 `requires_stateful_failure_model` 站点，一次性故障表达不了，改不了 |
+| `never_eligible` | 连 `efi_formula` 都没跑 | 不在 target device 上，或没有活跃的 native call 窗口 |
+| `quota` | `sb_any_quota_loaded` 为假 | `--mount-options usrquota,grpquota`（见下） |
+| `buffer_dirty` | `!buffer_dirty && !buffer_jbddirty` | 页面状态没到，需要改种子 |
+| `crypt_verity` | `IS_ENCRYPTED` / `IS_VERITY` | 种子树里没有加密/verity 文件 |
+
+注意这是**每轮求和的事件数**，不是去重后的点数。两者回答不同问题：事件数说"在
+这一类上重复被挡了多少次预算"，点数说"能解锁多少个新出口"。2026-11-30 那轮 quota
+占事件数 51%，但去重后只对应 30 个点——quota 是高频被挡、低频解锁。
+
+## 镜像特性集（`--features` / `--mount-options`）
+
+默认 `-O ^orphan_file` 让 base 镜像保持历史 sha256 `9e77fcb6…`。其他特性集都会
+改变这个 sha，所以每次切换必须重新做 A/B，不能和历史轮次直接比。
+
+| 名称 | mke2fs -O | 解锁什么 | 实测 |
+|---|---|---|---|
+| `orphan` | `orphan_file` | `orphan_file_entries` 模型 | checks 0 → **128** |
+| `quota` | `^orphan_file,quota` | 30 个 `sb_any_quota_loaded` 站点 | 5 个站点首次注入（基线 0） |
+| `inline` | `^orphan_file,inline_data` | inline 数据路径 | 模型仍 0，见"已知边界" |
+| `ea_inode` | `^orphan_file,ea_inode` | 外部 EA inode | 模型仍 0（来自违反计数器） |
+
+`--mount-options usrquota,grpquota` 会自动把 `quota` 特性加进格式参数——挂载选项
+和格式特性必须一致，否则挂上去的是一张 quota 路径不可能工作的文件系统。
+
+**quota 不需要 quotaon。** ext4 在挂载时若镜像带 quota 特性且不是只读，会自己调
+`ext4_enable_quotas()` 设上 `DQUOT_USAGE_ENABLED`，这正是 `sb_any_quota_loaded()`
+读的标志。Guest 镜像里没有 `quotacheck`/`quotaon`，也不需要——`guest-round.sh` 只在
+工具存在时才调用它们。验证方式是挂载横幅 `Quota mode: journalled` 和站点 149/152
+变成 `injected=1`。
 
 ## 程序生成
 
@@ -135,16 +267,30 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
   formula** 之后才把 site 标为 eligible，而在一张刚格式化、只有种子树的新镜像上，
   只有命名空间变更能稳定产生 formula。没有 gate call 的 program 能刷覆盖率，
   但 `candidates` 恒为 0，注入车道根本无法启动（短测里就出现过 12 次全空转）。
-- 种子语料：`syzgen/seeds/{namespace,shared-contention,file-state}.syz` 同时用于
-  三处——嵌入二进制后作为 `BuildChoiceTable(seeds, usable)` 的先验（syzkaller
-  自己就是这样用 seed corpus 偏置生成的）、campaign 启动时复制进 `corpus/`
-  （`method: "seed"`，不计入覆盖准入）、以及 mutation 的初始父本。它们逐行对应
-  `guest-round.sh` 在每张新镜像上重建的种子树路径，所以不依赖持久挂载状态。
+- 种子语料：`syzgen/seeds/{namespace,shared-contention,file-state,inode-attr,ioctl}.syz`
+  同时用于三处——嵌入二进制后作为 `BuildChoiceTable(seeds, usable)` 的先验
+  （syzkaller 自己就是这样用 seed corpus 偏置生成的）、campaign 启动时复制进
+  `corpus/`（`method: "seed"`，不计入覆盖准入）、以及 mutation 的初始父本。
+  它们逐行对应 `guest-round.sh` 在每张新镜像上重建的种子树路径，所以不依赖持久
+  挂载状态。`inode-attr.syz` 是 2026-11-30 加的：没有它，choice table 只会长出
+  命名空间程序，和 checker 钩子同函数的 40 个可检查出口里有 37 个（`ext4_setattr`
+  的 222-225、`__ext4_ioctl` 的 265-282、`__ext4_new_inode` 的 148-152）
+  整个 3 小时运行都没有成为过候选。
+- `ioctl.syz` 同一天加，原因更具体：**光把 16 个 EXT4/FS ioctl 加进 allowlist 不够**。
+  `BuildChoiceTable` 的权重来自种子语料，而原有两个种子都不含 ioctl，
+  所以先跑的 30 次验证里生成的 ioctl 调用数是 **0**。加了这个种子之后，
+  从它变异出的程序稳定含 7–12 个 ioctl，`__ext4_ioctl` /
+  `ext4_ioctl_getuuid` / `ext4_ioctl_setlabel` / `ext4_ioctl_getlabel` 这四条路径
+  第一次被真正走到（此前 3 小时运行里是 0）。
+  种子的每一行都是用 syzkaller 自己生成后再取出的原样编码，不是手写的——
+  手写的 `fiemap` / `fsmap_head` 结构体字段数对不上，会在 `prog.Strict`
+  反序列化时直接失败（`missing struct fiemap_extent fields 5/6`），
+  而这条路径只在 campaign 启动的 `seedPrograms()` 里才会执行。
 - 元数据只记录真实来源：`fresh_generate` / `parent_retained` / `mutation`，
   外加 `parent.sha256`、`splice_corpus_size`、`allowlist_sha256`、
   `seed_corpus_size`、`has_gate_call`。
 
-### syscall 集（21 → 48）
+### syscall 集（21 → 64）
 
 按"是否只能落在挂载点内"筛选：`fd_dir` 资源及其派生的 `fd`，或者相对 cwd 的路径。
 
@@ -156,7 +302,21 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 | data | `close`, `read`, `write`, `pread64`, `pwrite64`, `lseek`, `ftruncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `copy_file_range`, `sendfile`, `fadvise64`, `flock` |
 | inode | `fchmod`, `fchown`, `fstat` |
 | xattr | `setxattr`, `getxattr`, `listxattr`, `removexattr`, `fsetxattr`, `fgetxattr`, `flistxattr`, `fremovexattr` |
-| ioctl | `FS_IOC_GETFLAGS`, `FS_IOC_SETFLAGS`, `FS_IOC_FIEMAP`, `FS_IOC_SETVERSION`, `FS_IOC_FSSETXATTR`, `FITRIM` |
+| ioctl | `FS_IOC_GETFLAGS`, `FS_IOC_SETFLAGS`, `FS_IOC_FIEMAP`, `FS_IOC_SETVERSION`, `FS_IOC_FSSETXATTR`, `FITRIM`, **`EXT4_IOC_GETFSUUID`, `EXT4_IOC_SETFSUUID`, `EXT4_IOC_SWAP_BOOT`, `EXT4_IOC_GET_ES_CACHE`, `EXT4_IOC_CLEAR_ES_CACHE`, `EXT4_IOC_CHECKPOINT`, `EXT4_IOC_PRECACHE_EXTENTS`, `EXT4_IOC_MIGRATE`, `EXT4_IOC_MOVE_EXT`, `EXT4_IOC_GETSTATE`, `EXT4_IOC_GROUP_ADD`, `EXT4_IOC_GROUP_EXTEND`, `EXT4_IOC_RESIZE_FS`, `FS_IOC_GETFSMAP`, `FS_IOC_SETFSLABEL`, `FS_IOC_GETFSLABEL`** |
+
+> 2026-11-30 扩 ioctl 组（6 → 22）：原因不是"程序序列不够复杂"，而是这些
+> syscall **根本不在 allowlist 里**，syzkaller 再怎么变异也生成不出来。3 小时运行
+> 的可达性统计：233 个 supported 站点里只走到过 44 个（19%），未走到的 189 个中
+> 63 个在 mount/init 路径（挂载后任何 syscall 都到不了，不是 fuzzer 的问题），
+> 剩下的 126 个里有 41 个集中在 ioctl 路径——`__ext4_ioctl` 13 个、
+> `ext4_ioctl_getuuid` 4 个、`swap_inode_boot_loader` 4 个、`ext4_ioctl_setuuid` 3 个、
+> `ext4_ioc_getfsmap` 3 个、`ext4_generic_attr_store` 5 个等。
+>
+> 只加参数全部内联定义的命令，**没有一个会解析到 syzkaller 的 time/poll 伪类型**，
+> 所以不会像 `utimensat` 那样把无关 syscall 拖进每个 program。
+> 查询类（`GETFSUUID`/`GET_ES_CACHE`/`GETSTATE`/`GETFSMAP`/`GETFSLABEL`）在组里但
+> **不在 `mutating` 里**——那 10 个会真正改变磁盘或内存状态的才计入 mutating，
+> 否则一个只读程序就能满足"必须有一个变异调用"的要求。
 
 新增的调用必须同时扩展运行时的身份解析，否则 EFI 轨迹分析会把这些 syscall 内的
 ext4 事件判成 `event_on_other_device`。`tests/syz-runtime.h` 相对
@@ -233,12 +393,65 @@ python3 -u scripts/fuzz.py /tmp/fm-long --executions 200 --seed 1 \
 需要按墙钟时间跑（不设执行次数上限）：
 
 ```sh
-python3 -u scripts/fuzz.py /tmp/fm-hour --duration-seconds 3600 --seed 1 \
-  --min-calls 10 --max-calls 20 --variants-per-program 6 2>&1 | tee /tmp/fm-hour.log
+RUN=results/fm-$(date +%Y%m%d-%H%M)
+python3 -u scripts/fuzz.py "$RUN" --duration-seconds 10800 --seed 11 \
+  --min-calls 10 --max-calls 20 --variants-per-program 6 --switch-after 6 \
+  --confirm-findings 3 2>&1 | tee "$RUN.log"
 ```
+
+打开 quota 路径（会改变 base sha256，跑前先做 A/B）：
+
+```sh
+python3 -u scripts/fuzz.py "$RUN" --duration-seconds 10800 \
+  --mount-options usrquota,grpquota --confirm-findings 3 2>&1 | tee "$RUN.log"
+```
+
+两个可独立验收的分析工具：
+
+```sh
+# 根因摘除规则在一个已完成 campaign 上的回放（不启 VM，纯离线）
+python3 -I scripts/replay_dedup.py results/fm-ioctl-20261130-1230 --sweep 4,8,12,16
+
+# 8 个"零 checks"模型的逐类归因（读 campaign + 内核源码核验分类）
+python3 -I scripts/model_reach.py --run results/fm-ioctl-20261130-1230
+```
+
+两个测试：
+
+```sh
+python3 -I tests/test-ledger.py      # 记账、退休、扇出的单元测试（不启 VM）
+python3 -I tests/ab-ioctl-fd.py \
+  --runtime /tmp/syz-runtime.before.h \
+  --runtime /tmp/syz-runtime.after.h  # ioctl fd 修复的定向 A/B（启 VM）
+```
+
+**磁盘**：每个 round 目录带 `trace.txt` / `joint.jsonl` / `dmesg.txt` / `workload.c`，
+一次 40 执行约 150 MB，3 小时 campaign 约 5 GB。`/tmp` 若在 tmpfs 上会直接吃内存，
+写满之后 shell 连 `echo` 都会 `exit 1` 且无输出。跑批之前先看 `df -h /tmp`，跑完删掉
+临时的 `/tmp/fm-*` 目录。
 
 给了 `--duration-seconds` 又没给 `--executions` 时，`--executions` 视为无限；
 两者都给时以先到者为准。`Ctrl-C` 或时间到都会走 `finally` 保存 `state.json`。
+`--confirm-findings N` 会在时间到**之后**再跑最多 `N × 缺陷签名数` 次重放，
+所以实际墙钟会比 `--duration-seconds` 长一点；不需要就把这个参数去掉。
+
+一个 program 的变体预算是 `可达单点计划数 + --variants-per-program`：前半段是单点
+扫描（每个可达错误点各一次），后半段是 `--variants-per-program` 次组合机会。所以
+`--variants-per-program` 现在是**扫描之后的组合预算**，不是总变体数。
+
+什么时候放弃这个 program 由 `--switch-after` 决定：连续这么多次变体没有新 error
+coverage 就换下一个。**建议显式传**，因为不传时它默认跟随
+`--variants-per-program`（`switch_after = --switch-after or max(3, variants_per_program)`），
+于是 `--variants-per-program 16` 会让阈值也变成 16，大 program 可能连占
+`15 次扫描 + 16 次组合 = 31` 次。启动日志会注明这个值是不是默认来的：
+
+```
+switch_after=6 variants_per_program=6                        ← 显式传了
+switch_after=16 (default, follows variants-per-program) ...  ← 没传
+```
+
+两者的关系是"取先到者"：`switch_after` 管什么时候放弃，`可达单点数 + variants`
+管最多能跑几次。
 
 campaign 启动时会先校验 `config/sites.json` / `config/injection.json` /
 kernel 与 `build-binding.json` 的哈希一致，避免拿旧站点表跑新内核。
@@ -252,7 +465,9 @@ results/<campaign>/
   executions.jsonl           每次执行一行（lane、计划大小、新信号、dir/fd repairs、
                              e2fsck、checker_finding、offline_finding、round_finding）
   state.json                 当前累计状态（语料、error pool、各 lane 统计）
-  report.json                campaign 结束后的汇总
+  report.json                campaign 结束后的汇总（含 defects 去重、
+                             untried_modelled/untried_unmodelled、cover_target）
+  confirmation.json          仅 --confirm-findings 时生成：每个缺陷签名的重放结果
   corpus/seed-*.syz          生成器种子（不是执行产物，method=seed，不进覆盖准入）
   corpus/<id>.syz            被 lane I 准入的输入
   corpus/index.json          准入记录（run、new_pcs、new_edges、method）
@@ -326,6 +541,17 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
 
 ## 已知边界
 
+- **`no-new-error-cov` 是覆盖计数器，不是执行结论**：日志里 `[E] ... -> no-new-error-cov`
+  只表示这次的 `(site_id, context)` 组合已经被走过。2026-11-30 的 3 小时运行里
+  95% 的 E 执行是它，但 714 条 finding 里有 682 条来自这些执行。所以看
+  `report.json: lane_e_findings_without_new_cov`（每次"无新覆盖"执行平均产出多少
+  finding），不要数日志里的这个词。同一份报告还给出
+  `lane_e_findings_per_execution`。40 次验证里这两个数是 0.52 和 0.46。
+- **`switch_after` 只可能在组合段生效**：扫描段（前 `cover_target` 次）显式绕过
+  stagnation 判断，组合段长度正好是 `--variants-per-program`。因此
+  `switch_after >= variants_per_program` 时该规则永远来不及触发，program 一定
+  撞预算退出——启动时会打印 warning，`[sched]` 行也会写明退出原因
+  （`budget` / `stagnant` / `queue_empty`）。
 - **吞吐**：每次执行包含一次 64 MiB `cp`、一次 mount/umount、一次 `e2fsck -fn`。
   换取的是状态隔离；比持久挂载实验慢，这是设计代价，不是实现缺陷。
 - **umount**：程序若在已删除 inode 上留下 fd，plain `umount` 会返回 EBUSY。
@@ -343,10 +569,64 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
   语料完全由本实验自己的两条车道维护。
 - **gate 是必要条件，不是充分条件**：gate call 决定"这个 program 值不值得注入"，
   但同一次调用里是否真有 `allowed=1` 的 site 跟在 formula 之后仍取决于路径与参数。
-  短测里 3/5 个 program 的候选为 0，调度器会直接换下一个 program；长 campaign 里
-  这部分开销体现为发现执行的比例，不体现为错误变体。
+- **8 个"零 checks"模型里只有 1 个是配置问题**：`scripts/model_reach.py` 逐个归因，
+  结论分三类，混在一起就会去修修不了的东西。
+  - 违反计数器（`checks` 与 `violations` 成对自增，`checks=0` 就是"从未违反"，是
+    健康状态）：`ea_references`、`xattr_block_refs`、`ea_inode_references`、
+    `xattr_update_atomicity`。这 4 个不该修。
+  - 插桩缺口（失败分支上没有 `ext4_efi` 站点，注入够不着）：`acl_mode_consistency`
+    （`posix_acl_chmod` 没有站点）、`inline_dir_conversion`、
+    `inline_data`（`ext4_convert_inline_data_to_extent` 整段 570-699 行 0 个站点）。
+  - 生成器限制：`fileattr_atomicity` 需要 `FS_IOC_FSSETXATTR`，而 `fsxattr` 的末字
+    段是 `array[const[0,int8],8]`，本仓库 fork 的 syzlang 解析器写不出来，40 个生成
+    程序里 0 次出现；`FS_IOC_SETFLAGS` 走同一个回调但 `fsx_projid` 恒为 0，
+    `ext4_ioctl_setproject(0)` 直接成功，探针仍不触发。
+  - 唯一真·配置问题已修：`orphan_file_entries`，因为默认镜像用 `-O ^orphan_file`
+    把模型自己的前置条件关掉了（自相矛盾），`--features orphan` 后 0 → 128。
+- **`quota` 解锁的是点数，不是事件数**：quota 占 2026-11-30 拦截事件数的 51%，
+  但去重后只对应 30 个 `(site, context)`——高频被挡、低频解锁。做预期时用点数。
+- **ioctl 的 fd 修复只补悬空 fd**：`ct_repair_fd` 对 `ioctl$*` 保留任何活着的描述符
+  （`FITRIM` 要目录、`FS_IOC_*` 要文件），只在 `fcntl(F_GETFD)` 失败时换成稳定文件
+  fd。2026-11-30 那轮 625/1,275（49%）ioctl 死于 `EBADF`，其中 575（92%）的 fd 来自
+  失败 `openat` 的返回值，正是这条修复覆盖的情况。
+- **`EBADF` 不全是 harness 造成的**：`EXT4_IOC_SWAP_BOOT` 在 `!FMODE_WRITE` 时由
+  ext4 自己返回 `-EBADF`（`fs/ext4/ioctl.c:1443`）。测 ioctl 可达性时要把
+  `tests/ab-ioctl-fd.py` 的定向对照和这个自返回区分开，否则会把后者当成 fd 修复
+  没生效。
+  3 小时运行的 545 个 program 里 286 个（52%）候选为 0；按 gate 调用是否返回 0 拆分，
+  **gate 成功时 100% 有候选（134/134），失败时只有 30%（125/411）**。其中 230 个是
+  所有 gate 调用都失败（`errno` 多为 `17/9/22`：名字已存在、EBADF、EINVAL），
+  另外 56 个虽然有 formula 但 eligible 的只有 `allowed=0` 的站点（如 37/38）。
+  现在只有"有覆盖 **且** 有候选点"的 program 才进入变异语料；旧准入只看覆盖，
+  让 118 个永远产不出变体的 program 混进了 corpus（占 254 个 admitted 的 46%）。
 - **`e2fsck` 与 checker 是两个 oracle**：`e2fsck -fn` 非 0 会进入 finding
   （`fresh_mount.e2fsck`、`checker_finding=true`），但它是离线证据，与运行期
   `counter_snapshot`/`invariant_summary` 的结论分开记录；两者一致时才算是
   "两种 oracle 同时确认"（短测里的 link count 就是这种情况）。注入导致的
   `rc≠0` 仍需 triage：可能是 ext4 错误处理缺陷，也可能是该注入点的失败契约不安全。
+- **e2fsck 解析覆盖**：`analysis.py` 原来只匹配 `ref count|should be|corrupt|
+  superblock|bitmap`，3 小时运行里 183 条 finding 有 **66 条 `rc=4` 但
+  `findings=[]`**——漏掉的是 `Unattached inode`（44 条）和
+  `Entry ... has deleted/unused inode`（22 条）。现在补上这两类与
+  `incorrect filetype`，并把每条问题归到一个稳定的类别
+  （`ref_count`/`unattached_inode`/`deleted_inode`/`filetype`/`dirent`/`unclean`）。
+- **缺陷签名读两条通道**：checker 的 model 既可能出现在 dmesg
+  （`model=... source=...`），也可能只出现在 `invariant_summary` 的计数器名里
+  （快照扫描报 `snapshot violations=N` 时不带 model 名）。只读 dmesg 会让
+  "checker 单独发现的缺陷"丢掉 model 归因。
+- **一个 program 的计划空间远大于变体预算**：单点计划现在保证全部跑完
+  （`cover_target`），但组合计划仍是超预算的——21 个候选点的 program 有 223 个
+  二元组合没试过。`report.json` 把剩余计划拆成 `untried_modelled`（含 modelled
+  站点，checker 必然看得到）和 `untried_unmodelled`（只能靠 e2fsck 兜底），
+  两者都会被按队列顺序尝试，拆分只是为了让人分清剩余预算花在 checker 视野内外。
+  组合探索的目标是覆盖该 program 的候选对，不是穷举。
+- **`trajectory_snapshot_discontinuity` 不是 harness 失败**：注入把文件系统停在
+  一次更新的中间，区间两端的快照本来就该不一致，跨区间的 episode 也无法验证。
+  只要同一轮还有 `confirmed_mismatch` / `object_postcondition_or_relation_mismatch` /
+  `unrecovered_final_gap`，这两个 blocker 就是缺陷的**必然结果**，记入
+  `checker_excused_blockers` 而不是 `issues`。3 小时运行里 56 条 `complete=false`
+  全是这一组合，每条都同时带着不变量违反和 e2fsck 问题——按 harness 失败丢掉，
+  等于把已经找到的缺陷连同它的覆盖一起扔了。没有缺陷 blocker 解释时，这两条仍然
+  判定该轮不可用。
+- **finding 数是执行数，不是缺陷数**：183 条 finding 只有 24 个签名。看
+  `defects` 而不是 `findings`，用 `--confirm-findings` 判断能否复现。

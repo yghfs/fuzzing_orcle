@@ -18,6 +18,12 @@ run=$4
 limit=$5
 uuid=$6
 hash_seed=$7
+# Extra mount options, empty by default. The quota feature needs usrquota,grpquota
+# for sb_any_quota_loaded to become true, and that guard class accounted for 51%
+# of the gate-closed events in the 2026-11-30 run. Passed rather than hardcoded
+# because the option changes what the image means: with quotas on, an injection
+# that fails a quota write path is reachable, and with them off it is not.
+mount_opts=${8:-}
 
 mnt=/mnt/fuzz
 img=$out/image.ext4
@@ -45,7 +51,22 @@ devname=$(basename "$loop")
 echo "$loop" > "$out/loop-device.txt"
 trap 'umount "$mnt" 2>/dev/null; losetup -d "$loop" 2>/dev/null' EXIT
 
-mount -t ext4 "$loop" "$mnt" || fail mount
+# shellcheck disable=SC2086  # mount_opts is a comma list, no field splitting wanted
+if [ -n "$mount_opts" ]; then
+  mount -t ext4 -o "$mount_opts" "$loop" "$mnt" || fail mount
+else
+  mount -t ext4 "$loop" "$mnt" || fail mount
+fi
+# Quota needs no userspace tool here: when the image carries the quota feature
+# and is mounted read-write, ext4_enable_quotas() runs during mount and sets
+# DQUOT_USAGE_ENABLED itself -- that is what sb_any_quota_loaded() reads. The
+# guest image has no quotacheck/quotaon, and neither is needed; calling them
+# would only produce a false harness error. Verified by the mount banner
+# "Quota mode: journalled" and by sites 149/152 becoming injectable.
+if [ -n "$mount_opts" ] && command -v quotacheck >/dev/null 2>&1; then
+  quotacheck -cug "$mnt" > "$out/quotacheck.txt" 2>&1 || true
+  quotaon "$mnt" >> "$out/quotacheck.txt" 2>&1 || true
+fi
 stat -c '%d' "$mnt" > "$out/target-device.txt"
 stat -L -c '%t %T' "$loop" > "$out/device-numbers.txt"
 
