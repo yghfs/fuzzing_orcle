@@ -45,7 +45,13 @@ NULLS = {'kmalloc_noprof', 'kzalloc_noprof', 'kmem_cache_alloc_noprof', 'kmalloc
          'kmemdup_nul', 'd_make_root', 'kstrndup', 'kvmalloc_array_node_noprof',
          'kmem_cache_alloc_lru_noprof', '__bread', 'kmem_cache_create_usercopy',
          'kobject_create_and_add', 'kmemdup_noprof'}
-ENOMEM = {'posix_acl_create', '__percpu_counter_init_many', '__percpu_init_rwsem'}
+ENOMEM = {'posix_acl_create', '__percpu_counter_init_many', '__percpu_init_rwsem',
+          # Group add: this is the allocation ext4_setup_new_descs() performs
+          # after the new group descriptor and the resize inode are already
+          # dirty. Its -ENOMEM exit is what leaves committed resize metadata
+          # for a group ext4_update_super() never published (BUG-INVENTORY
+          # "group add 失败后 resize 元数据越过尚未发布的文件系统容量").
+          'ext4_mb_add_groupinfo'}
 EIO = {'file_modified', 'file_write_and_wait_range', 'generic_buffers_fsync_noflush',
        'sync_mapping_buffers', 'sync_inode_metadata', 'sb_issue_zeroout', 'filemap_write_and_wait',
        'bdev_freeze', 'jbd2_fc_begin_commit', 'jbd2_fc_wait_bufs', 'jbd2_submit_inode_data',
@@ -54,7 +60,24 @@ EIO = {'file_modified', 'file_write_and_wait_range', 'generic_buffers_fsync_nofl
        # callee reports its own failure and sets EXT4_ERROR_FS, which discards
        # the runtime snapshot. Skipping the whole call keeps the caller's
        # rollback path and leaves the filesystem without an error state.
-       'ext4_mark_inode_dirty'}
+       'ext4_mark_inode_dirty',
+       # Group extend: ext4_group_extend_no_check() has already raised
+       # s_blocks_count and s_free_blocks_count when ext4_group_add_blocks()
+       # runs, and does not lower them on failure. This buddy load is the first
+       # failure point inside that call, so a -EIO here leaves the superblock
+       # claiming capacity the block bitmap was never told about
+       # (BUG-INVENTORY "group extend 错误返回后 superblock 容量与 bitmap 不一致").
+       'ext4_mb_load_buddy',
+       # Collapse range: the range is already removed and its blocks freed when
+       # the extent shift runs, so failing the shift leaves the inode's i_blocks
+       # accounting above what the shifted extent tree reaches
+       # (BUG-INVENTORY "碎片化 collapse range 后 extent 与 i_blocks 不一致").
+       'ext4_ext_shift_extents',
+       # Same caller-lift model for the mballoc dirty-metadata calls: the
+       # callee's abort machinery must not run, because the point of the F4
+       # site is that ext4_mb_mark_context() returns after the bitmap/gdp/
+       # flex counters were already changed.
+       'ext4_handle_dirty_metadata'}
 EINVAL = {'fiemap_prep', 'setattr_prepare', 'fs_parse', 'fs_lookup_param',
           'generic_check_addressable', 'kstrtoul', 'kstrtouint', 'dquot_quota_on'}
 QUOTA = {'dquot_initialize', 'dquot_alloc_inode', 'dquot_transfer', 'dquot_reserve_block',
@@ -480,7 +503,15 @@ def generate():
                             'Global tracing is disabled by default. A root-owned debugfs session\n'
                             '\t  can inject contract failures after a formula in a native syscall.')
         changed['fs/ext4/Kconfig'] = text
-        for asset, name in ASSETS.items(): changed[name] = (PROJECT/'instrumentation'/asset).read_text()
+        max_site = max(by_id)
+        for asset, name in ASSETS.items():
+            body = (PROJECT/'instrumentation'/asset).read_text()
+            # EFI_SITES bounds the per-site occurrence array and gates
+            # ext4_efi_before(). Deriving it from the manifest means a newly
+            # instrumented site cannot be silently dropped for being one
+            # past a stale constant.
+            body = body.replace('@EFI_SITES@', str(max_site + 1))
+            changed[name] = body
         restore_upstream_formatting(changed, baseline)
         chunks, files = [], []
         for name, after in sorted(changed.items()):

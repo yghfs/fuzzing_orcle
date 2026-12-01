@@ -48,9 +48,14 @@ export E2FSPROGS_FAKE_TIME=1700000000
 # image for every variant" premise is checked, not assumed.
 format_one() {
   rm -f "$1"
-  dd if=/dev/zero of="$1" bs=1M count=64 status=none
+  dd if=/dev/zero of="$1" bs=1M count={size_mb} status=none
+  # The trailing block count limits the filesystem to less than the device when
+  # fs_blocks is set, which is what gives EXT4_IOC_GROUP_EXTEND room to grow:
+  # the ioctl can only extend the last group into blocks the device has but the
+  # filesystem does not. With fs_blocks empty mke2fs uses the whole device and
+  # the image is exactly the campaign image of old.
   mke2fs -q -F -t ext4 -b 4096 -N 4096 -O {features} -U {uuid} \\
-    -E hash_seed={hash_seed},lazy_itable_init=0,lazy_journal_init=0 "$1"
+    -E hash_seed={hash_seed},lazy_itable_init=0,lazy_journal_init=0 "$1" {fs_blocks}
   sync
   sha256sum "$1" | cut -d' ' -f1
 }
@@ -71,6 +76,9 @@ echo "verify_sha256=$second"
 # sb_any_quota_loaded in the 2026-11-30 trace; `orphan_file` is disabled because
 # the checker formats the same way and its model would otherwise never run.
 BASE_FEATURES = '^orphan_file'
+# Size of the campaign image. Changing it changes base sha256, so every run
+# that uses a different value needs its own A/B baseline. See make_base_image.
+DEFAULT_SIZE_MB = 64
 # Feature sets worth an A/B. Each changes base sha256, so a campaign using one
 # is not comparable to a campaign using the default.
 FEATURE_SETS = {
@@ -151,18 +159,30 @@ class Guest:
         self.copy_in(HERE / 'tests/guest-round.sh', f'{GUEST_ROOT}/round.sh')
         return result.stdout
 
-    def make_base_image(self, uuid, hash_seed, features=None):
+    def make_base_image(self, uuid, hash_seed, features=None, size_mb=None,
+                        fs_blocks=None):
         """Create the one pristine image every variant is a byte copy of.
 
         ``features`` selects an mke2fs feature set from ``FEATURE_SETS``. The
         default is the campaign image; any other value changes the digest, so
         the reason is written to base-image.txt and a caller can tell the two
         apart later without re-running mke2fs.
+
+        ``size_mb`` exists because two bugs need an image that is not 64 MiB.
+        EXT4_IOC_GROUP_EXTEND can only grow the last group, and a 64 MiB image
+        already fills its device, so the ioctl has nowhere to grow into: the
+        resize sites never ran (93% EFAULT in the 2026-11-30 run). A full
+        filesystem is also what makes posix_acl_chmod fail with ENOSPC, which
+        is the trigger for R-ACL-MODE; 8 MiB fills in a few writes instead of
+        needing a multi-gigabyte write loop.
         """
         features = features or BASE_FEATURES
+        size_mb = size_mb or DEFAULT_SIZE_MB
         script = (BASE_IMAGE.replace('{uuid}', uuid)
                   .replace('{hash_seed}', hash_seed)
-                  .replace('{features}', features))
+                  .replace('{features}', features)
+                  .replace('{size_mb}', str(size_mb))
+                  .replace('{fs_blocks}', str(fs_blocks) if fs_blocks else ''))
         result = self.ssh(script, check=True, timeout=600)
         fields = dict(line.split('=', 1) for line in result.stdout.split() if '=' in line)
         digest = fields.get('sha256', '')
@@ -173,7 +193,8 @@ class Guest:
         (self.run.parent / 'base-image.txt').write_text(
             f'path={GUEST_ROOT}/base.ext4\nsha256={digest}\n'
             f'verify_sha256={fields["verify_sha256"]}\n'
-            f'uuid={uuid}\nhash_seed={hash_seed}\nfeatures={features}\n')
+            f'uuid={uuid}\nhash_seed={hash_seed}\nfeatures={features}\n'
+            f'size_mb={size_mb}\nfs_blocks={fs_blocks or "whole-device"}\n')
         return digest
 
     def stop(self):

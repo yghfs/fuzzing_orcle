@@ -203,6 +203,7 @@ class Campaign:
         self.executions = 0
         self.lane = 'I'
         self.programs = []
+        self.seed_sweep = []
         self.corpus = []
         self.pc_seen, self.edge_seen = set(), set()
         self.point_keys, self.return_seqs = set(), set()
@@ -257,6 +258,15 @@ class Campaign:
         generator embeds the same files as choice-table priors. The seed tree
         that guest-round.sh creates on every fresh image contains exactly the
         paths these programs use.
+
+        ``--sweep-seeds`` additionally queues each seed for one *verbatim*
+        execution (``-exact``, no mutation) before any generated program runs.
+        Without it a seed only ever acts as a mutation parent: the generator
+        rewrites its calls, so a seed written for one specific site may never
+        be executed as written, and the site it was written for never becomes
+        a candidate. That is what happened on 2026-12-01 -- sites 593-597 were
+        reachable (probe-site.py proved it) yet stayed at zero candidates for a
+        whole 40-execution campaign.
         """
         seeds = sorted((HERE / 'syzgen/seeds').glob('*.syz'))
         corpus_dir = self.run / 'corpus'
@@ -270,6 +280,8 @@ class Campaign:
                                 calls=len(path.read_text().strip().splitlines()),
                                 method='seed'))
         (corpus_dir / 'index.json').write_text(json.dumps(entries, indent=1) + '\n')
+        if self.args.sweep_seeds:
+            self.seed_sweep = [path for path in seeds]
 
     # -- guest -------------------------------------------------------------
     def base_features(self):
@@ -296,9 +308,21 @@ class Campaign:
         self.guest.setup()
         features = self.base_features()
         self.base_sha = self.guest.make_base_image(self.args.uuid, self.args.hash_seed,
-                                                   features=features)
+                                                   features=features,
+                                                   size_mb=self.args.image_size,
+                                                   fs_blocks=self.args.fs_blocks or None)
         print(f'base image sha256={self.base_sha} features={features} '
+              f'size_mb={self.args.image_size} '
+              f'fs_blocks={self.args.fs_blocks or "whole-device"} '
+              f'prefill={self.args.prefill or "-"} '
               f'mount_options={self.args.mount_options or "-"}', flush=True)
+        # acl-prep builds the shared-ACL precondition inside each round's mount.
+        # It has to run before the prefill fills the filesystem, so it lives on
+        # the guest side as a small static binary rather than in the seed.
+        helper = HERE / 'tests/acl-prep'
+        if self.args.prefill and helper.is_file():
+            self.guest.copy_in(helper, f'{vm.GUEST_ROOT}/acl-prep')
+            self.guest.ssh(f'chmod +x {vm.GUEST_ROOT}/acl-prep', check=True)
 
     def shutdown(self):
         if self.guest:
@@ -323,10 +347,15 @@ class Campaign:
         self.guest.ssh(f'mkdir -p {remote}', check=True)
         self.guest.copy_in(round_dir / 'plan.txt', remote + '/plan.txt')
         started = time.monotonic()
+        # Empty arguments must still occupy their position. Without the quotes
+        # an empty --mount-options collapses to nothing, every later argument
+        # shifts left by one, and the prefill count silently becomes the mount
+        # option: `mount -o 0` then fails with "wrong fs type, bad option" on a
+        # perfectly good image. That cost two campaign restarts on 2026-12-01.
         result = self.guest.ssh(
             f'sh {vm.GUEST_ROOT}/round.sh {remote} {prog.remote} {vm.GUEST_ROOT}/base.ext4 '
             f'{run_id} {self.args.round_timeout} {self.args.uuid} {self.args.hash_seed} '
-            f'{self.args.mount_options}',
+            f'"{self.args.mount_options}" {self.args.prefill}',
             timeout=self.args.round_timeout + 300)
         (round_dir / 'guest.txt').write_text(result.stdout + result.stderr)
         self.guest.copy_out(remote + '/.', round_dir)
@@ -473,6 +502,22 @@ class Campaign:
                 continue
             known.add(plan)
             prog.queue.append(plan)
+
+    def new_program_from_seed(self, path):
+        """Compile one seed verbatim and return it as a program.
+
+        ``-exact`` skips trimming and prog.Mutate, so the .syz the seed author
+        wrote is the program that runs. That is the whole point: a seed written
+        to reach a specific error site only reaches it if its calls survive.
+        """
+        ident = f'program-{len(self.programs):04d}'
+        folder = self.run / ident
+        meta = program_mod.generate_exact(folder, path)
+        self.guest.copy_in(folder / 'workload', f'{vm.GUEST_ROOT}/workloads/{ident}')
+        self.guest.ssh(f'chmod +x {vm.GUEST_ROOT}/workloads/{ident}', check=True)
+        prog = Program(ident=ident, folder=folder, meta=meta)
+        self.programs.append(prog)
+        return prog
 
     def new_program(self):
         ident = f'program-{len(self.programs):04d}'
@@ -670,6 +715,37 @@ class Campaign:
                                           self.args.root_switch_after)
                       if current else None)
             ready = reason is None and current is not None
+            if self.seed_sweep:
+                # The seed sweep runs first and unconditionally: a seed is only
+                # useful if it is executed as written, and deferring it until
+                # the scheduler happens to switch programs means most seeds
+                # never run at all (the first campaign with --sweep-seeds got
+                # through two of fourteen).
+                path = self.seed_sweep.pop(0)
+                self.lane = 'I'
+                current = self.new_program_from_seed(path)
+                feedback = self.execute(current, (), 'I')
+                new_pcs, new_edges, novel = self.lane_i_signal(feedback)
+                self.lane_stats['I']['programs'] += 1
+                current.candidates = feedback['report']['candidates']
+                current.points_reached = len(feedback['keys'])
+                current.queue = self.plan_queue(current)
+                current.cover_target = len(current.queue)
+                if feedback['complete']:
+                    self.point_keys |= feedback['keys']
+                    self.return_seqs |= feedback['returns']
+                self.record(current, (), 'I', feedback,
+                            dict(new_pcs=new_pcs, new_edges=new_edges, novel=novel,
+                                 calls=current.meta['call_count'],
+                                 method='seed_sweep',
+                                 candidates=len(current.candidates)))
+                print(f'[I] run={self.run_id} {current.ident} (verbatim seed '
+                      f'{path.stem}) calls={current.meta["call_count"]} '
+                      f'candidates={len(current.candidates)} '
+                      f'sites={",".join(str(c["site_id"]) for c in current.candidates[:10])}',
+                      flush=True)
+                self.save_state()
+                continue
             if not ready:
                 if current is not None and current.queue:
                     modelled, unmodelled = current.untried(self.args.modelled_sites)
@@ -1042,6 +1118,29 @@ def main():
     parser.add_argument('--mount-options', default='',
                         help='extra ext4 mount options, e.g. usrquota,grpquota (implies the '
                              'quota format feature); changes base sha256')
+    parser.add_argument('--image-size', type=int, default=vm.DEFAULT_SIZE_MB,
+                        help='base image size in MiB (default %(default)s). Two bugs need a '
+                             'different size: EXT4_IOC_GROUP_EXTEND cannot grow into a device '
+                             'that is already full, so a bigger image is required for the '
+                             'resize sites; a smaller one fills quickly, which is the ENOSPC '
+                             'trigger for R-ACL-MODE. Changes base sha256')
+    parser.add_argument('--fs-blocks', type=int, default=0,
+                        help='format only this many 4 KiB blocks of the image, leaving the '
+                             'rest of the device unallocated (0 = use the whole device). '
+                             'EXT4_IOC_GROUP_EXTEND needs that slack: it can only grow the '
+                             'last group into blocks the device has and the filesystem does '
+                             'not. Changes base sha256')
+    parser.add_argument('--prefill', type=int, default=0,
+                        help='before the workload, append 4 MiB blocks this many times or until '
+                             'the filesystem is full (0 = off). R-ACL-MODE needs posix_acl_chmod '
+                             'to fail with ENOSPC, and a 24-call program cannot fill a filesystem '
+                             'on its own')
+    parser.add_argument('--sweep-seeds', action='store_true',
+                        help='run every syzgen/seeds/*.syz verbatim once, before any generated '
+                             'program. Without it a seed only acts as a mutation parent and the '
+                             'generator rewrites its calls, so a seed written for one error site '
+                             'may never reach it (sites 593-597 stayed at zero candidates for a '
+                             'whole campaign on 2026-12-01 because of this)')
     parser.add_argument('--confirm-findings', type=int, default=0,
                         help='after the campaign, replay each distinct defect this many times '
                              'to separate a reproducible defect from a one-off execution')

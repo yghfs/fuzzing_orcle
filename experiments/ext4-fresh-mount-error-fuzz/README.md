@@ -202,8 +202,68 @@ stale_after  injections  kept  findings  sigs  roots_lost
 24 个"可达但从未注入"的点里有 15 个位于候选列表第 8 位之后，扇出若也作用于扫描，
 盲区只会更大。这一点写在 `tests/test-ledger.py` 里守着。
 
-## 拦截漏斗
+## BUG-INVENTORY 可检测性（2026-12-01）
 
+`BUG-INVENTORY.md` 的 16 个条目逐个对照 checker 模型、站点表和实测覆盖，结论是
+**能检测什么由"缺陷点上有没有站点"决定，而不是由模型数量决定**。
+
+已能在运行中检测（含本轮新增）：
+
+| Bug | 站点 | 状态 |
+|---|---|---|
+| rmdir 父 nlink | 589 | 已有，60+ findings |
+| unlink nlink | 590 | 已有，36+ |
+| rename 源/目标 | 591 | 已有，65+ |
+| mkdir 计数 | 588 | 已有 |
+| **chmod ACL/mode 分裂（R-ACL-MODE）** | 无需站点 | **本轮打通**：checks=1 / violations=1 |
+| **linkat nlink** | **594（新）** | 本轮打通：entered=4, allowed=4 |
+| **punch hole** | **595（新）** | 本轮打通：entered=2, allowed=2 |
+| **collapse range** | **596（新）** | 本轮打通：entered=2, allowed=2 |
+| **group extend** | **593（新）** | 本轮打通：entered=2, allowed=2 |
+| **group add** | **597（新）** | 本轮打通：entered=2, allowed=2 |
+| extent 增深 i_blocks | 67（已有） | 本轮用新种子打通：entered=2, allowed=2 |
+
+开启 `--sweep-seeds` 后的一轮 60 次 campaign（2026-12-01）：
+
+```
+findings=21  defects=12  signatures=12  roots=21  redundant=2
+funnel: reached 796 -> supported 199 -> gate_open 117 -> candidate 30 -> injected 30
+__ext4_link (594): candidates 34, injected 2
+site 592 (R-DELALLOC): candidates 185, injected 13
+```
+
+对照：同规模（40 次）但不跑种子的 campaign 只有 `findings=4 defects=2
+signatures=2`，且 593-597 全部 0 候选。差别不在调度，在于种子有没有被原样执行。
+
+R-ACL-MODE 需要两个前置条件，都不在种子里：
+`tests/acl-prep` 在 mount 后建 A/B 共享 ACL block（必须在填满之前，否则
+`fsetxattr` 自己先 ENOSPC），然后 `--prefill` 循环追加到满。跑法：
+
+```sh
+python3 -I tests/probe-site.py --syz syzgen/seeds/acl-mode.syz --site 221 \
+  --image-size 32 --prefill 100
+```
+
+仍不可达的条目及原因：
+
+| Bug | 原因 |
+|---|---|
+| fast-commit 目录计数 | 需要 `-O fast_commit` + 崩溃重启 replay，harness 是"挂载→跑→卸载" |
+| inline data 丢失 | `ext4_convert_inline_data_to_extent`（inline.c:570-699，130 行）整段零站点 |
+| EA-INODE-REF | 镜像特性已能开启（checks 0→2），但本地 6.12.1 快照不复现该泄漏（A/B 共享块成立、EA inode `Links=1` 正确、fsck rc=0） |
+
+group add（597）的种子调通记录，因为两个坑都不显然：
+
+* 结构体字面量要 **7 个值**（第 8 个槽位是 parser 自己插的 padding），且**最后
+  一个值不能写 0 或 0x0**——解析器把 i16 的 0 当作结构体终止符吃掉，报
+  "missing fields"。写 `0x1` 可以，内核不校验 `ext4_new_group_input.unused`。
+* 镜像必须是 `--image-size 192 --fs-blocks 32768`：`verify_group_input()` 拒绝
+  "最后一组没填满"的文件系统，所以文件系统必须正好是一整个
+  `EXT4_BLOCKS_PER_GROUP=32768`，而设备给到 49152 留出 slack。
+* 三个块号必须是新组元数据区**之后**：`0x8000` 会撞上
+  `Block bitmap (32768) in GDT table (32768-32784)`，要用 `0x8011/0x8012/0x8013`。
+
+## 拦截漏斗
 `report.json` 的 `funnel` 把"到达一个出口"到"故障真的注入"之间的五段全部记下来，
 每段按 `(site_id, context)` 去重并在整个 campaign 上取并集：
 
@@ -560,6 +620,31 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
 - **`utimensat` 不在集合里**：它的时间参数经过 syzkaller 的 `time_usec/itimerval`
   伪类型，会强制把 `getitimer/getrusage/getsockopt` 拉进每个 program。取舍写在
   `config/syscalls.json` 的 notes 里；inode 属性更新由 `fchmodat/fchownat/fchmod/fchown` 覆盖。
+- **加新站点后必须确认 `EFI_SITES`**：`ext4_efi_before()` 的第一行是
+  `site >= EFI_SITES → goto out`，而 `EFI_SITES` 原先在
+  `instrumentation/efi.c` 里硬编码。2026-12-01 加 site 593-597 时，插桩在源码里、
+  编译通过、binding 匹配，运行时却一条 trace 都不产生——全部被这个常量静默丢弃
+  （592 能工作只是因为 592 < 593）。现在模板用 `@EFI_SITES@` 占位符，
+  `configure-injection.py` 从 `sites.json` 的 max site_id + 1 填充。
+  **新增站点后先 `probe-site.py` 确认 entered > 0**，不要相信"SHA 匹配就是生效了"。
+- **种子必须被"原样"跑过一次**：`--sweep-seeds` 在第一个生成程序之前，把
+  `syzgen/seeds/*.syz` 逐个用 `-exact` 编译执行一遍。不加这个开关时，种子**只**
+  作为变异父本存在，而生成器会改写它的调用——一个为特定站点写的种子可能永远
+  跑不到那个站点。2026-12-01 第一轮 40 次 campaign 里 593-597 全部 0 候选，就是
+  这个原因；加 `--sweep-seeds` 后 14 个种子全部执行，`__ext4_link`（594）立刻
+  进入候选池并被注入。
+- **`-exact` 失败必须报错，不能 fallback**：生成器在 `-mutate` 失败时会静默换成
+  随机程序（对 campaign 是合理的，对种子验收是灾难）。现在向 stderr 打印原因，
+  `program.generate_exact()` 遇到 fallback 直接抛异常。
+- **空参数不能塌陷**：`round.sh` 的位置参数里 `--mount-options` 为空时，若不写成
+  `""`，后面的 `--prefill` 会左移一位，`mount -o 0` 失败并报
+  "wrong fs type, bad option"——镜像本身完全正常。这个 bug 让 2026-12-01 的
+  campaign 连续启动失败两次。
+- **新站点的验收方式**：`tests/probe-site.py --syz <seed> --site <id>` 跑一次，
+  看 `entered/eligible/allowed/injected` 四层。2026-12-01 用它对 593-596 逐个确认：
+  全部 `entered ≥ 2`、`allowed ≥ 2`。597（group add）插桩已在
+  `resize.c` 里，但种子卡在 syzkaller 的 `ext4_new_group_input` 解析上
+  （任何非零字段都被拒，全 0 才接受），待后续调通。
 - **occurrence 是执行期属性**：同一代码路径在不同执行里 occurrence 可能变化。
   所以 Lane E 的主指标用 `(site_id, context)`，而计划身份仍用四元组。
 - **checker 盲区**：注入一旦让 ext4 进入 `EXT4_ERROR_FS`，`counter_snapshot` 会

@@ -1,0 +1,38 @@
+# Seed for group add (BUG-INVENTORY: "group add 失败后 resize 元数据越过尚未
+# 发布的文件系统容量"）。
+#
+# ext4_setup_new_descs() dirties the new group descriptor and the resize inode
+# before calling ext4_mb_add_groupinfo(); ext4_flex_group_add() only publishes
+# the new capacity later, in ext4_update_super(). Failing the allocation commits
+# resize metadata for a group the superblock never accepted, leaving the resize
+# inode pointing past the filesystem block count. site 597 is that allocation,
+# new in this round.
+#
+# Run with --image-size 192 --fs-blocks 32768. verify_group_input() rejects a
+# filesystem whose last group is not exactly full ('Last group not full'), so
+# the filesystem has to be one complete group of EXT4_BLOCKS_PER_GROUP=32768
+# blocks while the device offers 49152: group 1 exists purely as slack.
+#   group        1        must equal s_groups_count
+#   block_bitmap 0x8011   the group's own metadata block cannot hold a bitmap:
+#                         verify_group_input rejects a block bitmap inside the
+#                         group descriptor table ('Block bitmap (32768) in GDT
+#                         table (32768-32784)'). 32785 = 0x8011 is the first
+#                         block past it.
+#   inode_bitmap 0x8012
+#   inode_table  0x8013
+#   blocks_count 0x4000   the whole 16384-block slack
+#
+# Two parser quirks, both found the hard way:
+#   * the literal takes seven values (the eighth struct slot is padding the
+#     parser inserts itself);
+#   * the last value cannot be written as 0 or 0x0. The parser reads the i16
+#     field as a signed integer and a bare zero there is consumed as the struct
+#     terminator, so the literal comes up one field short. 0x1 parses and the
+#     kernel never validates ext4_new_group_input.unused, so it is harmless.
+# The generator prints the parse reason on stderr now instead of silently
+# substituting a random program.
+r0 = openat$dir(0xffffffffffffff9c, &(0x7f0000000000)='./\x00', 0x10000, 0x0)
+mkdirat(r0, &(0x7f0000000020)='gate\x00', 0x1ff)
+ioctl$EXT4_IOC_GROUP_ADD(r0, 0x40286608, &(0x7f0000000640)={0x1, 0x8011, 0x8012, 0x8013, 0x4000, 0x0, 0x1})
+fsync(r0)
+close(r0)

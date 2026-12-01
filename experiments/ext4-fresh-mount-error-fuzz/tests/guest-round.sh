@@ -24,6 +24,13 @@ hash_seed=$7
 # because the option changes what the image means: with quotas on, an injection
 # that fails a quota write path is reachable, and with them off it is not.
 mount_opts=${8:-}
+# Fill the filesystem before the workload runs. R-ACL-MODE needs posix_acl_chmod
+# to fail with ENOSPC, which only happens when the shared ACL block has to be
+# cloned and there is no free block to clone into. A syzkaller program cannot
+# write enough to fill a filesystem inside its 24-call budget, so the round
+# does it: `prefill` is a loop count of 4 MiB appends, and the loop stops at
+# the first failure, so passing a generous number means "fill until full".
+prefill=${9:-0}
 
 mnt=/mnt/fuzz
 img=$out/image.ext4
@@ -78,6 +85,28 @@ for name in file0/file0 file1/data dir0/file0 source replacement exchange0 excha
   printf 'counter-trace-seed\n' > "$mnt/$name" || fail seed_files
 done
 sync
+
+# 2b. Optional prefill, before the workload so the steady state it sees is a
+#     full filesystem. Stops at the first append that fails, which is the
+#     ENOSPC we want; a short read here is success, not a harness error.
+#     acl-prep runs first: the shared ACL block has to exist while there are
+#     still free blocks, because creating it after the fill fails with ENOSPC
+#     and then no ACL exists for chmod to rewrite.
+if [ "$prefill" -gt 0 ] 2>/dev/null; then
+  if [ -x /tmp/fm/acl-prep ]; then
+    /tmp/fm/acl-prep "$mnt" > "$out/acl-prep.txt" 2>&1 || \
+      echo "acl_prep_failed" >> "$out/acl-prep.txt"
+  fi
+  i=0
+  while [ "$i" -lt "$prefill" ]; do
+    dd if=/dev/zero of="$mnt/prefill.bin" bs=1M count=4 oflag=append \
+       conv=notrunc status=none 2>/dev/null || break
+    i=$((i + 1))
+  done
+  sync
+  printf 'prefill_rounds=%s\n' "$i" > "$out/prefill.txt"
+  df -Pk "$mnt" >> "$out/prefill.txt" 2>/dev/null || true
+fi
 
 stable()
 {

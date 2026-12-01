@@ -1,0 +1,22 @@
+# Seed for the linkat defect (BUG-INVENTORY: "linkat 目录项插入后 inode nlink
+# 未同步", R-LINK).
+#
+# __ext4_link() calls ext4_add_entry() first and dirties the target inode
+# second, and nothing removes the name it just published when that mark fails.
+# linkat() then returns an error while the directory namespace has one more
+# reference than the inode's persistent nlink.
+#
+# site 594 is that mark, new in this round. Sites 589-592 cover the opposite
+# order (name already removed, link count not yet lowered); this one covers
+# name added, link count not yet raised, which no existing site could express.
+#
+# Two links are made: one to a file this program created, one to the seed tree
+# file, so the defect is reachable even if the first target is rejected.
+r0 = openat$dir(0xffffffffffffff9c, &(0x7f0000000000)='./\x00', 0x10000, 0x0)
+mkdirat(r0, &(0x7f0000000020)='gate\x00', 0x1ff)
+r1 = openat(r0, &(0x7f0000000040)='lk\x00', 0x42, 0x1a4)
+linkat(r0, &(0x7f0000000080)='lk\x00', r0, &(0x7f00000000c0)='lk2\x00', 0x0)
+linkat(r0, &(0x7f0000000100)='file0/file0\x00', r0, &(0x7f0000000140)='lk3\x00', 0x0)
+fsync(r1)
+close(r1)
+close(r0)

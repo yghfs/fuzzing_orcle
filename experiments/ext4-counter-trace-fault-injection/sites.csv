@@ -268,3 +268,9 @@ site_id,translation_unit,source,line,column,caller,callee,source_spelling,mapped
 589,fs/ext4/namei.c,fs/ext4/namei.c,3210,11,ext4_rmdir,ext4_mark_inode_dirty,ext4_mark_inode_dirty,3293,3294,589,high
 590,fs/ext4/namei.c,fs/ext4/namei.c,3277,12,__ext4_unlink,ext4_mark_inode_dirty,ext4_mark_inode_dirty,3394,3395,590,high
 591,fs/ext4/namei.c,fs/ext4/namei.c,3949,11,ext4_rename,ext4_mark_inode_dirty,ext4_mark_inode_dirty,4110,4111,591,high
+592,fs/ext4/mballoc.c,fs/ext4/mballoc.c,4069,8,ext4_mb_mark_context,ext4_handle_dirty_metadata,ext4_handle_dirty_metadata,4231,4232,592,high
+593,fs/ext4/mballoc.c,fs/ext4/mballoc.c,6694,8,ext4_group_add_blocks,ext4_mb_load_buddy,ext4_mb_load_buddy,6922,6923,593,high
+594,fs/ext4/namei.c,fs/ext4/namei.c,3473,9,__ext4_link,ext4_mark_inode_dirty,ext4_mark_inode_dirty,3602,3603,594,high
+595,fs/ext4/inode.c,fs/ext4/inode.c,4048,9,ext4_punch_hole,ext4_mark_inode_dirty,ext4_mark_inode_dirty,4064,4065,595,high
+596,fs/ext4/extents.c,fs/ext4/extents.c,5428,8,ext4_collapse_range,ext4_ext_shift_extents,ext4_ext_shift_extents,5476,5477,596,high
+597,fs/ext4/resize.c,fs/ext4/resize.c,1394,9,ext4_setup_new_descs,ext4_mb_add_groupinfo,ext4_mb_add_groupinfo,1424,1425,597,high

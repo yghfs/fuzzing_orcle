@@ -2,9 +2,9 @@
   "schema": 1,
   "kernel_version": "6.12.1",
   "mode": "observe_only",
-  "review_csv_sha256": "264492c210b4879d43eeaa54fd53df03d6a7c6b7c84844cd563b5691a534179d",
+  "review_csv_sha256": "eec2a8f13654b148a7c0618b3fb26dbf0d5c8d44771eb52de947ea0e14e1af75",
   "base_patch_sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
-  "patch_sha256": "bb269eab4f7ba5131e27c2fac64f1f5882c1b3da0764b1937569097d927c2edf",
+  "patch_sha256": "a707f5f31edc67e8fed235256f6b82129aef1800e568058a83c4b0ade4b84eeb",
   "replay_verified": true,
   "inputs": {
     "scripts/instrument-sites.py": "4b53ddd50d5e63739119e459e7028a1788ccca634059485922c3a2a3b0c10dcb",
@@ -14,10 +14,10 @@
     "instrumentation/error_site_trace.c": "e9703980c10dde5d27ad266e98a01af8c397f619c7b65be527c770c9918dd086"
   },
   "summary": {
-    "candidate_records": 591,
-    "realistic_records": 269,
-    "instrumented_records": 269,
-    "source_locations": 267,
+    "candidate_records": 597,
+    "realistic_records": 275,
+    "instrumented_records": 275,
+    "source_locations": 273,
     "translation_units": 28,
     "source_files": 31
   },
@@ -85,7 +85,7 @@
     {
       "path": "fs/ext4/error_site_table.h",
       "baseline_sha256": null,
-      "instrumented_sha256": "97745a78c1460a784d167594beced14b74e65899247a279fb90b02e4886ef600"
+      "instrumented_sha256": "7a36b04a655f6ca18372b246e2131448678124116d274c497c521d105de1229a"
     },
     {
       "path": "fs/ext4/error_site_trace.c",
@@ -105,7 +105,7 @@
     {
       "path": "fs/ext4/extents.c",
       "baseline_sha256": "4c88e6a7288faad37ebe88fa1da2db904c553f23610ff68fd5cd231a16725d36",
-      "instrumented_sha256": "caa400be711b7baa5cb6a80d9e5fb0297e2faafff5a44687b6d1202f73dfc8d2"
+      "instrumented_sha256": "c45c8c8da36ea2fc26f577ae8ae8c51b52e4520a31f1a217e4bf31a2f5a936f7"
     },
     {
       "path": "fs/ext4/extents_status.c",
@@ -150,7 +150,7 @@
     {
       "path": "fs/ext4/inode.c",
       "baseline_sha256": "bf18bfb5938d08dc27cb05c15028e2859bb69fab362aded571ba640d355a1fb5",
-      "instrumented_sha256": "25bfe3b1e74183e3c69f902988a8f78aff929ba449da61f7fc3ec8648f2a03f2"
+      "instrumented_sha256": "260b97ed8d2e3bda65006ea598cabec3fe78f42d377d2e0bea4cc0056f72c078"
     },
     {
       "path": "fs/ext4/ioctl.c",
@@ -160,7 +160,7 @@
     {
       "path": "fs/ext4/mballoc.c",
       "baseline_sha256": "09849f55a6ed28965b9ee906c0572b443cc67a5e30e772f201642204dd6ca196",
-      "instrumented_sha256": "17f438444f0bfebaa4313179cd33c0d9eaf53b0d7b1623d7499e2c4ec5394c85"
+      "instrumented_sha256": "826e609547a29335dd7d9c38065802026d130cecbd2eb89f1b903f1023f64da7"
     },
     {
       "path": "fs/ext4/mmp.c",
@@ -175,7 +175,7 @@
     {
       "path": "fs/ext4/namei.c",
       "baseline_sha256": "31d573b7a0cb4b851d6448742722e1956ada59a0c69bb15c79620da49164169f",
-      "instrumented_sha256": "ae212fd1981e0270183bd71e14580968ea744b6ce7b778ec64a89d9385e78e28"
+      "instrumented_sha256": "49dbc9bd3c969fe4bdea1f60e697ad3bf973c3e9471a4336f37e154891b893a0"
     },
     {
       "path": "fs/ext4/orphan.c",
@@ -195,7 +195,7 @@
     {
       "path": "fs/ext4/resize.c",
       "baseline_sha256": "64099b44c596770b6dcad54dfee9d35b7271760e91f2b5c8a158105bfb1feabb",
-      "instrumented_sha256": "d89d4d24bd6a29c8943af4a1cf5846604d70ae4808116deeadd5625d8bb46f27"
+      "instrumented_sha256": "07804dfb96ebc70ef43941ad60a9d02930643e1d63030737f0ef0010caa44df8"
     },
     {
       "path": "fs/ext4/super.c",
@@ -5080,6 +5080,114 @@
       "translation_unit_id": 20,
       "runtime_selector": "591",
       "instrumented_line": 4111
+    },
+    {
+      "site_id": 592,
+      "translation_unit": "fs/ext4/mballoc.c",
+      "call_instance": 0,
+      "source": "fs/ext4/mballoc.c",
+      "line": 4069,
+      "column": 8,
+      "caller": "ext4_mb_mark_context",
+      "callee": "ext4_handle_dirty_metadata",
+      "confidence": "high",
+      "source_spelling": "ext4_handle_dirty_metadata",
+      "source_expression": "ext4_handle_dirty_metadata(handle, NULL, gdp_bh)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 4231,
+      "translation_unit_id": 17,
+      "runtime_selector": "592",
+      "instrumented_line": 4232
+    },
+    {
+      "site_id": 593,
+      "translation_unit": "fs/ext4/mballoc.c",
+      "call_instance": 0,
+      "source": "fs/ext4/mballoc.c",
+      "line": 6694,
+      "column": 8,
+      "caller": "ext4_group_add_blocks",
+      "callee": "ext4_mb_load_buddy",
+      "confidence": "high",
+      "source_spelling": "ext4_mb_load_buddy",
+      "source_expression": "ext4_mb_load_buddy(sb, block_group, &e4b)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 6922,
+      "translation_unit_id": 17,
+      "runtime_selector": "593",
+      "instrumented_line": 6923
+    },
+    {
+      "site_id": 594,
+      "translation_unit": "fs/ext4/namei.c",
+      "call_instance": 0,
+      "source": "fs/ext4/namei.c",
+      "line": 3473,
+      "column": 9,
+      "caller": "__ext4_link",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, inode)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 3602,
+      "translation_unit_id": 20,
+      "runtime_selector": "594",
+      "instrumented_line": 3603
+    },
+    {
+      "site_id": 595,
+      "translation_unit": "fs/ext4/inode.c",
+      "call_instance": 0,
+      "source": "fs/ext4/inode.c",
+      "line": 4048,
+      "column": 9,
+      "caller": "ext4_punch_hole",
+      "callee": "ext4_mark_inode_dirty",
+      "confidence": "high",
+      "source_spelling": "ext4_mark_inode_dirty",
+      "source_expression": "ext4_mark_inode_dirty(handle, inode)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 4064,
+      "translation_unit_id": 15,
+      "runtime_selector": "595",
+      "instrumented_line": 4065
+    },
+    {
+      "site_id": 596,
+      "translation_unit": "fs/ext4/extents.c",
+      "call_instance": 0,
+      "source": "fs/ext4/extents.c",
+      "line": 5428,
+      "column": 8,
+      "caller": "ext4_collapse_range",
+      "callee": "ext4_ext_shift_extents",
+      "confidence": "high",
+      "source_spelling": "ext4_ext_shift_extents",
+      "source_expression": "ext4_ext_shift_extents(inode, handle, punch_stop,\n\t\t\t\t     punch_stop - punch_start, SHIFT_LEFT)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 5476,
+      "translation_unit_id": 6,
+      "runtime_selector": "596",
+      "instrumented_line": 5477
+    },
+    {
+      "site_id": 597,
+      "translation_unit": "fs/ext4/resize.c",
+      "call_instance": 0,
+      "source": "fs/ext4/resize.c",
+      "line": 1394,
+      "column": 9,
+      "caller": "ext4_setup_new_descs",
+      "callee": "ext4_mb_add_groupinfo",
+      "confidence": "high",
+      "source_spelling": "ext4_mb_add_groupinfo",
+      "source_expression": "ext4_mb_add_groupinfo(sb, group, gdp)",
+      "mapping_note": "unchanged_call_expression",
+      "mapped_line": 1424,
+      "translation_unit_id": 24,
+      "runtime_selector": "597",
+      "instrumented_line": 1425
     }
   ]
 }

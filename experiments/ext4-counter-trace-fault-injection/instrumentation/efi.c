@@ -15,7 +15,10 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/ext4_efi.h>
 
-#define EFI_SITES 592
+/* Highest instrumented site id + 1. Substituted by configure-injection.py from
+ * sites.json; hardcoding it made every site added after the last edit silently
+ * invisible, because ext4_efi_before() drops any site >= EFI_SITES. */
+#define EFI_SITES @EFI_SITES@
 #define EFI_PLANS 64
 struct efi_plan { u32 call, site, occurrence; u64 context; bool hit, blocked; };
 struct efi_session {

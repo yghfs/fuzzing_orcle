@@ -197,7 +197,7 @@
  	file->private_data = info;
 --- /dev/null
 +++ b/fs/ext4/efi.c
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* One sequential program owns the session. Only native syscall windows count. */
 +#include <linux/debugfs.h>
@@ -215,7 +215,10 @@
 +#define CREATE_TRACE_POINTS
 +#include <trace/events/ext4_efi.h>
 +
-+#define EFI_SITES 592
++/* Highest instrumented site id + 1. Substituted by configure-injection.py from
++ * sites.json; hardcoding it made every site added after the last edit silently
++ * invisible, because ext4_efi_before() drops any site >= EFI_SITES. */
++#define EFI_SITES 598
 +#define EFI_PLANS 64
 +struct efi_plan { u32 call, site, occurrence; u64 context; bool hit, blocked; };
 +struct efi_session {
@@ -827,7 +830,17 @@
  	if (ret)
  		goto out_mutex;
  
-@@ -5561,7 +5545,7 @@
+@@ -5474,8 +5458,7 @@
+ 	}
+ 	ext4_discard_preallocations(inode);
+ 
+-	ret = EXT4_ES_CALL(596, ext4_ext_shift_extents(inode, handle, punch_stop,
+-				     punch_stop - punch_start, SHIFT_LEFT));
++	ret = ({ __auto_type __efi_a0 = (inode); __auto_type __efi_a1 = (handle); __auto_type __efi_a2 = (punch_stop); __auto_type __efi_a3 = (punch_stop - punch_start); __auto_type __efi_a4 = (SHIFT_LEFT); EXT4_EFI_CALL(596, true, -EIO, (void)0, ext4_ext_shift_extents(__efi_a0, __efi_a1, __efi_a2, __efi_a3, __efi_a4)); });
+ 	if (ret) {
+ 		up_write(&EXT4_I(inode)->i_data_sem);
+ 		goto out_stop;
+@@ -5561,7 +5544,7 @@
  	/* Wait for existing dio to complete */
  	inode_dio_wait(inode);
  
@@ -1520,6 +1533,15 @@
  	if (ret)
  		goto out_mutex;
  
+@@ -4062,7 +4064,7 @@
+ 		ext4_handle_sync(handle);
+ 
+ 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+-	ret2 = EXT4_ES_CALL(595, ext4_mark_inode_dirty(handle, inode));
++	ret2 = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (inode); EXT4_EFI_CALL(595, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 	if (unlikely(ret2))
+ 		ret = ret2;
+ 	if (ret >= 0)
 @@ -4084,7 +4086,7 @@
  	if (ei->jinode || !EXT4_SB(inode->i_sb)->s_journal)
  		return 0;
@@ -2149,6 +2171,15 @@
  	if (sbi->s_locality_groups == NULL) {
  		ret = -ENOMEM;
  		goto out;
+@@ -4229,7 +4223,7 @@
+ 	err = ext4_handle_dirty_metadata(handle, NULL, bitmap_bh);
+ 	if (err)
+ 		goto out_err;
+-	err = EXT4_ES_CALL(592, ext4_handle_dirty_metadata(handle, NULL, gdp_bh));
++	err = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (NULL); __auto_type __efi_a2 = (gdp_bh); EXT4_EFI_CALL(592, true, -EIO, (void)0, ext4_handle_dirty_metadata(__efi_a0, __efi_a1, __efi_a2)); });
+ 	if (err)
+ 		goto out_err;
+ 
 @@ -4237,6 +4231,7 @@
  		sync_dirty_buffer(bitmap_bh);
  		sync_dirty_buffer(gdp_bh);
@@ -2175,8 +2206,12 @@
  	if (!ac) {
  		ar->len = 0;
  		*errp = -ENOMEM;
-@@ -6923,6 +6918,7 @@
- 	err = ext4_mb_load_buddy(sb, block_group, &e4b);
+@@ -6920,9 +6915,10 @@
+ 		goto error_out;
+ 	}
+ 
+-	err = EXT4_ES_CALL(593, ext4_mb_load_buddy(sb, block_group, &e4b));
++	err = ({ __auto_type __efi_a0 = (sb); __auto_type __efi_a1 = (block_group); __auto_type __efi_a2 = (&e4b); EXT4_EFI_CALL(593, true, -EIO, (void)0, ext4_mb_load_buddy(__efi_a0, __efi_a1, __efi_a2)); });
  	if (err)
  		goto error_out;
 +
@@ -2584,6 +2619,15 @@
  	if (err)
  		return err;
  
+@@ -3600,7 +3579,7 @@
+ 
+ 	err = ext4_add_entry(handle, dentry, inode);
+ 	if (!err) {
+-		err = EXT4_ES_CALL(594, ext4_mark_inode_dirty(handle, inode));
++		err = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (inode); EXT4_EFI_CALL(594, true, -EIO, (void)0, ext4_mark_inode_dirty(__efi_a0, __efi_a1)); });
+ 		/* this can happen only for tmpfile being
+ 		 * linked the first time
+ 		 */
 @@ -3633,7 +3612,7 @@
  	if (inode->i_nlink >= EXT4_LINK_MAX)
  		return -EMLINK;
@@ -3144,6 +3188,15 @@
  {
  	struct buffer_head *bh;
  
+@@ -1422,7 +1410,7 @@
+ 		 * We can allocate memory for mb_alloc based on the new group
+ 		 * descriptor
+ 		 */
+-		err = EXT4_ES_CALL(597, ext4_mb_add_groupinfo(sb, group, gdp));
++		err = ({ __auto_type __efi_a0 = (sb); __auto_type __efi_a1 = (group); __auto_type __efi_a2 = (gdp); EXT4_EFI_CALL(597, true, -ENOMEM, (void)0, ext4_mb_add_groupinfo(__efi_a0, __efi_a1, __efi_a2)); });
+ 		if (err)
+ 			break;
+ 	}
 @@ -1644,7 +1632,7 @@
  
  	BUFFER_TRACE(sbi->s_sbh, "get_write_access");

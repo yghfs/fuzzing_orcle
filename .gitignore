@@ -10,6 +10,7 @@
 # Downloaded, extracted, or generated Linux source trees.
 /kernel/
 /experiments/*/kernel/
+/experiments/ext4-audit-repro/
 /experiments/*/dev/
 /experiments/*/build/
 /experiments/*/direct-return/linux-*/

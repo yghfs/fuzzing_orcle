@@ -1,0 +1,22 @@
+# Seed for the punch-hole defect (BUG-INVENTORY: "punch hole 后释放块仍被
+# extent tree 认领").
+#
+# ext4_punch_hole() removes the range through ext4_ext_remove_space(), which
+# clears the block bitmap, and only afterwards marks the inode dirty. Failing
+# that mark leaves the bitmap describing free blocks that the on-disk extent
+# tree still reaches, so extent ownership and i_blocks disagree.
+#
+# site 595 is that mark. It did not exist before, which is why this defect had
+# no reachable injection point: the only punch-hole site was 209
+# (ext4_punch_hole -> file_modified), an entry check far above the failure.
+#
+# The file is written first so the punched range actually maps blocks; punching
+# a hole in a sparse file frees nothing and never reaches the dirty.
+r0 = openat$dir(0xffffffffffffff9c, &(0x7f0000000000)='./\x00', 0x10000, 0x0)
+mkdirat(r0, &(0x7f0000000020)='gate\x00', 0x1ff)
+r1 = openat(r0, &(0x7f0000000040)='punch\x00', 0x42, 0x1a4)
+write(r1, &(0x7f0000000080)='\x41\x41\x41\x41\x41\x41\x41\x41', 0x8)
+fallocate(r1, 0x3, 0x0, 0x1000)
+fsync(r1)
+close(r1)
+close(r0)

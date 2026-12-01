@@ -1,19 +1,19 @@
 {
   "schema": 1,
   "mode": "formula_gated_program_injection",
-  "base_sites_sha256": "cd5130f87d8e8a4343b6a38716fbc2a2dd15be5d3bba0f26a7910e7cfd5471a9",
-  "patch_sha256": "d83f428b0393d083550f1c55e303e8cfe372729b10f3e29c895e7965155a67f4",
+  "base_sites_sha256": "b1af47e96c51c04fbef5daf4c6a8c21da3f4fd3fe4e6292146481c848e5b3648",
+  "patch_sha256": "4194d8aa80e56b678e96e2c3697a4b595ef8454451907a2475afadc327f46498",
   "replay_verified": true,
   "inputs": {
-    "scripts/configure-injection.py": "bc9bb9ca080ec6db709094dcfc949aabc5f729312a42855614e89b6c8e399ebe",
+    "scripts/configure-injection.py": "9198fcda8d03f1dfcf2558d31a78603d22fb8277617b08958e505662049236c5",
     "scripts/efi_source_audit.py": "a3cbd7509ea5708c925370d60a2fe3c4c699dac6ba2f2b714dff8b91374600df",
     "instrumentation/ext4_efi.h": "acd610ed8cade9b7f4556104a1c1fac4bfc107c7df53eb806683f0d047348c00",
     "instrumentation/ext4_efi_event.h": "16e2f1221032620e501dcfe120d5f392e5131c3d59fe3a5d6e57ded2c9a68641",
-    "instrumentation/efi.c": "f34c17ca134f2734fab88304673b95404b2c6f0e40299ebf5cbb30ff272672ac"
+    "instrumentation/efi.c": "df06a9164fdeeaeb1dab0819246c145a191704b810ab765d9946f26a05667c17"
   },
   "summary": {
-    "observed": 269,
-    "supported": 233,
+    "observed": 275,
+    "supported": 239,
     "stateful_observe_only": 36
   },
   "files": [
@@ -55,7 +55,7 @@
     {
       "path": "fs/ext4/efi.c",
       "before": null,
-      "after": "f34c17ca134f2734fab88304673b95404b2c6f0e40299ebf5cbb30ff272672ac"
+      "after": "568ee3a8e83f68ad9ab4f4505f796ed01bc9f2a0f1622afef3d3528b78c5c63f"
     },
     {
       "path": "fs/ext4/ext4.h",
@@ -74,8 +74,8 @@
     },
     {
       "path": "fs/ext4/extents.c",
-      "before": "caa400be711b7baa5cb6a80d9e5fb0297e2faafff5a44687b6d1202f73dfc8d2",
-      "after": "c9b6483c24b43ec8e7263b686e0be5149b184ab37c867b95c59f6b157004abdc"
+      "before": "c45c8c8da36ea2fc26f577ae8ae8c51b52e4520a31f1a217e4bf31a2f5a936f7",
+      "after": "625529785c62a48f91b9b2a525ff4e5fdc86d4abe08bb0c5786fe65a1e42eaa4"
     },
     {
       "path": "fs/ext4/extents_status.c",
@@ -119,8 +119,8 @@
     },
     {
       "path": "fs/ext4/inode.c",
-      "before": "25bfe3b1e74183e3c69f902988a8f78aff929ba449da61f7fc3ec8648f2a03f2",
-      "after": "72e30511ce9386d9c3c059f908da46a8c7860b4e12d67a8309940b05dc50ac76"
+      "before": "260b97ed8d2e3bda65006ea598cabec3fe78f42d377d2e0bea4cc0056f72c078",
+      "after": "367563f785026f87f84599ca4888c1283512a5c4b26ef0e2fc60d65d552b6749"
     },
     {
       "path": "fs/ext4/ioctl.c",
@@ -129,8 +129,8 @@
     },
     {
       "path": "fs/ext4/mballoc.c",
-      "before": "17f438444f0bfebaa4313179cd33c0d9eaf53b0d7b1623d7499e2c4ec5394c85",
-      "after": "7eb9aa694777327763fe0affe00c9e93ee1d5b9c5d0b29d497186dc8642c90ed"
+      "before": "826e609547a29335dd7d9c38065802026d130cecbd2eb89f1b903f1023f64da7",
+      "after": "024212a2f7856e2049477256427a18c2e8787b824ceac49323e745eaa9ff5444"
     },
     {
       "path": "fs/ext4/migrate.c",
@@ -149,8 +149,8 @@
     },
     {
       "path": "fs/ext4/namei.c",
-      "before": "ae212fd1981e0270183bd71e14580968ea744b6ce7b778ec64a89d9385e78e28",
-      "after": "febb6426dc21f4eede7eb533eb2b402b718ba0672341c4a184968f4a76394d87"
+      "before": "49dbc9bd3c969fe4bdea1f60e697ad3bf973c3e9471a4336f37e154891b893a0",
+      "after": "e2200d643c0ea7f5fc57120f9e22fb7578745129ea4addaf0c992c62e4dc5c8e"
     },
     {
       "path": "fs/ext4/orphan.c",
@@ -169,8 +169,8 @@
     },
     {
       "path": "fs/ext4/resize.c",
-      "before": "d89d4d24bd6a29c8943af4a1cf5846604d70ae4808116deeadd5625d8bb46f27",
-      "after": "238e1efd503b160971094c87f48a4f62a693e9358912f9b5dd971c6ba0ffb5e4"
+      "before": "07804dfb96ebc70ef43941ad60a9d02930643e1d63030737f0ef0010caa44df8",
+      "after": "58e3e3f43de97763c1304431f1a2dfcf44422799e0d3d3e8828773af9ff75265"
     },
     {
       "path": "fs/ext4/super.c",
@@ -2636,6 +2636,60 @@
       "callee": "ext4_mark_inode_dirty",
       "supported": true,
       "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 592,
+      "callee": "ext4_handle_dirty_metadata",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 593,
+      "callee": "ext4_mb_load_buddy",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 594,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 595,
+      "callee": "ext4_mark_inode_dirty",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 596,
+      "callee": "ext4_ext_shift_extents",
+      "supported": true,
+      "failure": "-EIO",
+      "guard": "true",
+      "cleanup": "(void)0",
+      "reason": "skip_call_with_contract_failure"
+    },
+    {
+      "site_id": 597,
+      "callee": "ext4_mb_add_groupinfo",
+      "supported": true,
+      "failure": "-ENOMEM",
       "guard": "true",
       "cleanup": "(void)0",
       "reason": "skip_call_with_contract_failure"

@@ -84,3 +84,33 @@ def generate(folder, seed, parent=None, splice_dir=None, min_calls=3, max_calls=
         argv += ['-splice-dir', str(splice_dir)]
     subprocess.run(argv, check=True, timeout=180)
     return export(folder)
+
+
+def generate_exact(folder, seed_path):
+    """Compile a .syz program verbatim, with no trimming and no mutation.
+
+    The generator's normal parent mode rewrites calls, which is right for
+    fuzzing and wrong for a seed written against one specific error site: after
+    mutation the calls that reach the site may be gone. Gate and mutating
+    requirements are disabled because a seed is chosen for the path it builds,
+    not for how many allowlist groups it spans.
+
+    A seed that cannot be compiled raises instead of falling back. The
+    generator substitutes a random program when mutation fails, which is right
+    for a campaign and wrong here: the caller would then report a site as
+    unreachable when the seed never ran.
+    """
+    folder = Path(folder)
+    if not GENERATOR.is_file():
+        raise ValueError(f'missing {GENERATOR}; run scripts/build.sh')
+    argv = [str(GENERATOR), '-out', str(folder), '-config', str(CONFIG),
+            '-mutate', str(seed_path), '-exact',
+            '-require-gate=false', '-require-mutating=false',
+            '-min-calls', '1', '-max-calls', '256']
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+    reason = result.stderr.strip().splitlines()[:2]
+    if result.returncode:
+        raise ValueError(f'seed {seed_path} could not be compiled: {reason}')
+    if 'falling back' in result.stderr:
+        raise ValueError(f'seed {seed_path} was replaced by a generated program: {reason}')
+    return export(folder)

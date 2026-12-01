@@ -1,22 +1,27 @@
-# Seed for acl_mode_consistency: chmod on a file that carries a POSIX ACL.
+# Seed for R-ACL-MODE (BUG-INVENTORY: "chmod 的 ACL 重写失败后新 mode 已持久化").
 #
-# The model fires only when ext4_setattr's chmod succeeded at the inode level
-# but posix_acl_chmod then failed (fs/ext4/inode.c:5542), i.e. the on-disk mode
-# and the ACL's mask now disagree. Before that call site is reachable the inode
-# must carry an xattr-based ACL; the 2026-11-30 campaign had zero checks here
-# because no program ever created one.
+# ext4_setattr() runs setattr_copy() + mark_inode_dirty() *before*
+# posix_acl_chmod(). When the ACL rewrite then fails, chmod reports the error
+# but the new i_mode is already committed, so the on-disk mode and the ACL mask
+# disagree. The checker's acl_mode_consistency model compares exactly that pair,
+# on the natural error path -- no fault injection involved.
 #
-# The value is a POSIX_ACL_XATTR_VERSION=2 header (LE u16) followed by three
-# ACCESS_ACL entries: USER_OBJ perm 6, GROUP_OBJ perm 4, OTHER perm 4, each
-# with id 0xffffffff. 30 bytes total.
+# The precondition is built outside this program, in guest-round.sh:
+#   * tests/acl-prep creates acla and aclb with the same access ACL, so they
+#     share one external xattr block (a rewrite must clone, not edit in place);
+#   * the --prefill loop then fills the filesystem, so the clone cannot
+#     allocate and posix_acl_chmod returns ENOSPC.
+# Both steps have to happen before the workload, which is why the ACL cannot be
+# set from here: after the fill, fsetxattr itself returns ENOSPC and no ACL ever
+# exists (that was the first attempt, and it left this model at zero checks).
+#
+# This program therefore only opens acla and chmods it to 0700: group bits go
+# from 5 to 0 while the ACL mask stays 5. Run with
+#   --image-size 32 --prefill 100
 r0 = openat$dir(0xffffffffffffff9c, &(0x7f0000000000)='./\x00', 0x10000, 0x0)
-r1 = openat(r0, &(0x7f0000000040)='file0/file0\x00', 0x2, 0x0)
-fsetxattr(r1, &(0x7f0000000080)=@known='system.posix_acl_access\x00', &(0x7f00000000c0)='\x02\x00\x01\x00\x06\x00\x00\x00\xff\xff\xff\xff\x20\x00\x04\x00\x04\x00\x00\x00\xff\xff\xff\xff\x10\x00\x04\x00', 0x1e, 0x0)
-fchmod(r1, 0x1ff)
-fchown(r1, 0x0, 0x0)
-fchmod(r1, 0x1a4)
-fchmodat(r0, &(0x7f0000000100)='file0/file0\x00', 0x180)
-fgetxattr(r1, &(0x7f0000000140)=@known='system.posix_acl_access\x00', &(0x7f0000000180), 0x100)
+mkdirat(r0, &(0x7f0000000020)='gate\x00', 0x1ff)
+r1 = openat(r0, &(0x7f0000000040)='acla\x00', 0x2, 0x0)
+fchmod(r1, 0x1c0)
 fsync(r1)
 close(r1)
 close(r0)

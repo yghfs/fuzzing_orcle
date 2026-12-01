@@ -50,7 +50,9 @@ def make_campaign(tmp, stale_after=12):
         variants_per_program=6, switch_after=0, cover_all_points=True,
         modelled_sites={588}, mutate_prob=0.0, min_calls=3, max_calls=24,
         length_mode='uniform', round_timeout=15, confirm_findings=0,
-        pair_stale_after=stale_after, root_switch_after=0)
+        pair_stale_after=stale_after, root_switch_after=0,
+        sweep_seeds=False, prefill=0, image_size=64, fs_blocks=0,
+        mount_options='', features='')
     args.modelled_sites = {588}
     return fuzz.Campaign(args)
 

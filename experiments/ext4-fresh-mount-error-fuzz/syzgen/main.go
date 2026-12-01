@@ -182,6 +182,10 @@ func main() {
 	lengthMode := flag.String("length-mode", "uniform", "uniform, geometric, or fixed")
 	configPath := flag.String("config", "", "syscall allowlist JSON")
 	mutate := flag.String("mutate", "", "optional parent .syz program")
+	exact := flag.Bool("exact", false,
+		"compile the -mutate program verbatim (no trimming, no prog.Mutate), so a "+
+			"hand-written seed runs as written. tests/probe-site.py uses this to answer "+
+			"\"does this seed reach site N\" without the generator changing it first")
 	spliceDir := flag.String("splice-dir", "", "optional corpus directory of .syz programs for splice")
 	spliceLimit := flag.Int("splice-limit", 32, "maximum programs read from the splice corpus")
 	requireMutating := flag.Bool("require-mutating", true, "require at least one namespace/inode mutating call")
@@ -292,14 +296,24 @@ func main() {
 					lastErr = decodeErr
 					return false
 				}
-				// Trim the parent to the sampled length before mutating: a seed
-				// program is longer than the budget, and keeping its tail would
-				// pin every mutated program at max-calls. prog.Mutate takes
-				// ncalls as an upper bound, so this also makes removal real.
-				for len(p.Calls) > wanted {
-					p.RemoveCall(len(p.Calls) - 1)
+				if *exact {
+					// Verbatim mode: the caller wrote this program on purpose.
+					// Trimming or mutating it would answer a different question
+					// than the one asked, so skip both and let the length check
+					// below accept it as-is.
+					wanted = len(p.Calls)
+					sampled = wanted
+					sourceSeed = baseSeed
+				} else {
+					// Trim the parent to the sampled length before mutating: a seed
+					// program is longer than the budget, and keeping its tail would
+					// pin every mutated program at max-calls. prog.Mutate takes
+					// ncalls as an upper bound, so this also makes removal real.
+					for len(p.Calls) > wanted {
+						p.RemoveCall(len(p.Calls) - 1)
+					}
+					p.Mutate(rand.NewSource(sourceSeed), wanted, ct, nil, corpus)
 				}
-				p.Mutate(rand.NewSource(sourceSeed), wanted, ct, nil, corpus)
 			} else {
 				p = target.Generate(rand.NewSource(sourceSeed), wanted, ct)
 			}
@@ -348,6 +362,14 @@ func main() {
 	if !ok && mutatingParent {
 		// A malformed mutation must not stop a campaign; keep the parent in
 		// metadata but emit a fresh valid program for this slot.
+		//
+		// Say why on stderr. Silently substituting a random program makes a
+		// broken seed look like a working one: the caller gets a valid .syz
+		// file, the exit status is 0, and only the call list reveals that the
+		// seed never ran. That cost one debugging round on 2026-12-01, when
+		// the GROUP_ADD seed kept falling back with no explanation.
+		fmt.Fprintf(os.Stderr, "seed %s could not be compiled, falling back to a generated program: %v\n",
+			*mutate, lastErr)
 		method = "GenerateFallback"
 		ok = build(false, *seed+1000000)
 	}
