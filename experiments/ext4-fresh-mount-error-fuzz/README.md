@@ -175,8 +175,10 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 空计划执行而被拆成两个 defect。
 
 `--confirm-findings N` 在 campaign 结束后对每个缺陷签名重放 N 次，写
-`confirmation.json`（`reproduced/repeats`）。finding 本身都是单次执行，能否复现
-决定了后续该查 ext4 还是查注入契约。
+`confirmation.json`（`reproduced/attempts_with_fault`，另记
+`precondition_not_met`）。finding 本身都是单次执行，能否复现决定了后续该查 ext4
+还是查注入契约。重放里若计划点根本没被走到（同一 call 内两个注入点，第一个故障
+改变了控制流），那一次不计入分母——见"3 小时正式 campaign"一节。
 
 ### 根因耗尽摘除（`--pair-stale-after`，默认 12）
 
@@ -261,6 +263,13 @@ R-ACL-MODE 需要两个前置条件，都不在种子里：
 python3 -I tests/probe-site.py --syz syzgen/seeds/acl-mode.syz --site 221 \
   --image-size 32 --prefill 100
 ```
+
+> 2026-12-02 补充：这个前置条件不是逐轮确定的。`prefill` 用 4 MiB 追加到最后
+> 一次失败为止，最后那次是短写，于是同样的 `prefill_rounds=6` 会停在 26964 /
+> 26968 / 26972 used KiB。受控重复（一张 base、一个程序、4 轮）复现了这个离散度。
+> 它不解释全部漏点（见下面组合计划一节），但意味着**依赖 ENOSPC 前置条件的种子
+> 天生只能在部分轮次里到达目标点**。`round-context.json` 的 `prefill` 字段记录每轮
+> 实际结束状态，确认重放会把未到达的尝试记为 `precondition_not_met`。
 
 仍不可达的条目及原因：
 
@@ -521,7 +530,18 @@ python3 -I scripts/replay_dedup.py results/fm-ioctl-20261130-1230 --sweep 4,8,12
 
 # 8 个"零 checks"模型的逐类归因（读 campaign + 内核源码核验分类）
 python3 -I scripts/model_reach.py --run results/fm-ioctl-20261130-1230
+
+# 用当前解析器重算一个已完成 campaign 的 defects/roots（不启 VM，约 4 分钟/1500 轮）
+python3 -I scripts/reanalyze.py results/fm-20261202-1117 --e2fsck-classes
 ```
+
+`report.json` 是用**当时**的解析器写下的。改了 e2fsck 类别或 model 别名之后，
+同一份 round 产物的含义就变了，旧报告不能再和新轮次直接比。
+`reanalyze.py` 复用 `analysis.analyze` 重放这些 round，并用
+`executions.jsonl` 的最大 run id 排除 `--confirm-findings` 的重放轮
+（2026-12-02 那轮 1660 个 round 里有 87 个是重放，不排除会多算成 410 findings）。
+在解析器未改动的 campaign 上它必须**逐项复现**报告数字——
+`tests/test-reanalyze.py` 就守着这一点（323 findings / 29 defects / 83 roots）。
 
 测试：
 
@@ -529,6 +549,7 @@ python3 -I scripts/model_reach.py --run results/fm-ioctl-20261130-1230
 python3 -I tests/test-ledger.py      # 记账、退休、扇出、switch_after 的单元测试
 python3 -I tests/test-scheduler.py   # seed sweep 停车/恢复 + 每种子几何的调度测试
 python3 -I tests/test-analysis.py    # e2fsck 分类、model 映射、resize 豁免
+python3 -I tests/test-reanalyze.py   # 离线重算的边界与汇总（含一次真实 campaign 复现）
 python3 -I tests/ab-ioctl-fd.py \
   --runtime /tmp/syz-runtime.before.h \
   --runtime /tmp/syz-runtime.after.h  # ioctl fd 修复的定向 A/B（启 VM）
@@ -537,7 +558,8 @@ python3 -I tests/ab-ioctl-fd.py \
 `test-analysis.py` 在 `results/` 存在时会重新解析全部历史 e2fsck 输出，任何未分类
 problem record 都会让测试失败；`test-scheduler.py` 不启 VM，用 fake guest 驱动
 `Campaign.run_campaign`，断言每个种子都拿到 error variants 且生成程序在 parked
-seed 之后才开始。
+seed 之后才开始；`test-reanalyze.py` 的最后一个用例在 `results/fm-20261202-1117`
+存在时会重跑全部 1573 个 round，断言重算结果与 `report.json` 完全一致（约 4 分钟）。
 
 **磁盘**：每个 round 目录带 `trace.txt` / `joint.jsonl` / `dmesg.txt` / `workload.c`，
 一次 40 执行约 150 MB，3 小时 campaign 约 5 GB。`/tmp` 若在 tmpfs 上会直接吃内存，
@@ -672,6 +694,8 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
 | seed sweep 丢弃前 13 个种子的计划队列 | 发现后停车到 `pending_programs`，sweep 结束后按发现顺序恢复 | 短测中 acl-mode 等 12 个种子都拿到 variants；`tests/test-scheduler.py` 固定 |
 | `switch_after` 在扫描最后一条多计一次 | `note_variant_result()`：扫描最后一条记录后清零，不再自增 | 旧 3 小时日志 51 个 program 在 `N-1/N` 退出；`tests/test-ledger.py` 两个用例固定 |
 | resize 种子需要独立镜像几何 | `syzgen/seeds/geometry.json` + 每几何一张 base 镜像 + 每 program 的 `base_image`/`prefill` | 短测构建 5 张镜像；group-add discovery 候选含 597、group-extend 含 593；`tests/test-scheduler.py` 覆盖 |
+| `Illegal block` / `Too many illegal blocks` 未分类 | 新增 `illegal_block` / `invalid_inode` 类别，`IGNORED.` 也结束一条记录 | 3 小时 campaign 里 5 个 round 落 `unclassified`；group-add 报出 32770–32784，全部越界 |
+| 确认重放把"没走到点"算成"未复现" | 记录 `plan_reached` 与每轮 `prefill` 状态；未到达的尝试记 `precondition_not_met` 并移出分母 | 2026-12-02 的 1/3 实际是 1/1 加 2 次 precondition 未满足 |
 
 同轮还修了两个归因细节：
 
@@ -701,6 +725,68 @@ delalloc_global_reservation，不再是空签名
 `complete=false`、其覆盖未进入记账；修复后这两条 round 不再被丢弃。
 修复前后的 finding 数不可直接比较：归因变化会把原先折叠进空签名的记录拆成
 多个有名字的缺陷。
+
+### 3 小时正式 campaign（2026-12-02，`results/fm-20261202-1117`）
+
+```sh
+python3 -u scripts/fuzz.py results/fm-20261202-1117 --duration-seconds 10800 \
+  --seed 11 --min-calls 10 --max-calls 20 \
+  --variants-per-program 6 --switch-after 6 --sweep-seeds --confirm-findings 3
+```
+
+```
+executions 1573（Lane I 67 / Lane E 1506）   墙钟 10805 s
+findings 323   defects 29   roots 83   signatures 29   redundant 241
+coverage 12340 PCs / 15641 edges            错误覆盖 1397 点 / 1574 序列
+funnel 1397 reached -> 294 supported -> 213 gate_open -> 177 candidate -> 177 injected
+untried 1564 modelled + 4387 unmodelled
+confirmation 29 个签名里 28 个 3/3
+```
+
+新增站点第一次真正被注入（上一轮 593/597 全为 0）：
+
+| 站点 | 候选事件 | 不同 round | 注入计划 |
+|---|---|---|---|
+| 593 `ext4_group_add_blocks` | 25 | 25 | 4 |
+| 594 `__ext4_link` | 268 | 244 | 24 |
+| 595 `ext4_punch_hole` | 34 | 34 | 1 |
+| 596 `ext4_ext_shift_extents` | 233 | 233 | 3 |
+| 597 `ext4_mb_add_groupinfo` | 26 | 26 | 4 |
+
+三条新根因（`report.json` 里有 `first_run` 可查）：
+
+- **R-ACL-MODE**（`failed_chmod_acl_update | acl_mode_consistency | -`，18 条 finding）
+  第一次在 campaign 里以根因身份出现，且 run 1 的**空计划**执行就报了它；
+- **resize group-extend**（`resize_group_extend_error_blocks_count;... | bitmap |
+  block_bitmap`，site 593，first_run 336，只出现在 128 MiB/24576 几何上）；
+- **group-add 越界块**（`i_blocks;illegal_block;invalid_inode`，site 597，
+  first_run 311，块号 32770–32784 越过 `s_blocks_count=32768`）。
+
+用当前解析器（含 `illegal_block`）重算，新站点各自的根因数：
+593 → 1，594 → 4，595 → 0，596 → 0，597 → 1。**595/596 有注入但没有根因**——
+它们被注入了 1 次和 3 次，只是那两个点上的故障没有留下 checker 或 e2fsck 能看见的
+痕迹。这是结果，不是缺陷，但也不该被读成"punch hole / collapse range 已确认安全"。
+
+#### 组合计划里有 64% 的点没走到，这不是缺陷
+
+按计划大小拆分 1506 个注入 round：
+
+| 计划 | round 数 | 有漏点的 round |
+|---|---|---|
+| 单点 | 1135 | **0（0%）** |
+| 双点 | 371 | **239（64.4%）** |
+
+漏掉的 232 次里，**220 次的模式是同一个 call 内「先 injected、后 not_reached」**：
+两个注入点落在同一次 syscall 里，第一个故障改变控制流后，第二个出口本来就不再执行。
+这是注入语义的必然结果，而不是 harness 不稳。因此：
+
+- `report.json` 的 `funnel` 里 `candidate` → `injected` 的缺口包含这部分；
+- `--confirm-findings` 的重放若命中这种情况，记 `precondition_not_met`
+  并从 `reproduced/attempts` 的分母里剔除，不再显示成"未复现"。
+
+`--sweep-seeds` 的预算代价是实测的：14 个种子中 12 个有候选，种子恢复阶段共消耗
+472 次变体（单个种子 1–104），第一个生成程序 program-0014 的发现执行在 run 487；
+全轮共 53 个生成程序。需要把预算偏向变异空间时用 `--no-cover-all-points`。
 
 ## 已知边界
 
@@ -828,6 +914,8 @@ delalloc_global_reservation，不再是空签名
   | `free_blocks` | `Free blocks count wrong ...` |
   | `extent_checksum` | `Inode N extent block passes checks, but checksum does not match extent` |
   | `i_blocks` | `Inode N, i_blocks is N, should be N` |
+  | `illegal_block` | `Illegal block #N (M) in inode N` / `Inode N has illegal block(s)`；M ≥ `s_blocks_count` 即 resize 越界 |
+  | `invalid_inode` | `Too many illegal blocks in inode N`（e2fsck 列满十条后的收尾询问） |
   | `dtime` | `Deleted inode N has zero dtime` |
   | `dotdot` | `'..' in ... is ..., should be ...` |
   | `dir_link` | `Entry ... is a link to directory ...` |
@@ -838,6 +926,12 @@ delalloc_global_reservation，不再是空签名
   未识别的记录会以 `unclassified` 进入签名并保留原文，不会再落进空签名桶。
   `tests/test-analysis.py` 会重新解析 `results/` 下的全部历史输出，新增一种
   e2fsck 消息而没加类别时测试直接失败。
+
+  `IGNORED.` 也结束一条记录。e2fsck 对每个非法块打印一行
+  （`Illegal block #2060 (32770) in inode 7.  IGNORED.`），按空行切分会把上百行
+  合并成一条，类别集合也就不再说明有多少块越界。2026-12-02 的 group-add 种子上
+  正是这个形状：`32770`–`32784` 全部 ≥ `s_blocks_count=32768`，是「resize 元数据
+  越过尚未发布的容量」的直接证据。
 - **缺陷签名读两条通道**：checker 的 model 既可能出现在 dmesg
   （`model=... source=...`），也可能只出现在 `invariant_summary` 的计数器名里
   （快照扫描报 `snapshot violations=N` 时不带 model 名）。只读 dmesg 会让

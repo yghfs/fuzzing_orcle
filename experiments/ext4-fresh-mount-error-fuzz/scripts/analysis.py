@@ -68,6 +68,14 @@ E2FSCK_CLASSES = (
     ('extent_checksum', re.compile(
         r'extent block passes checks, but checksum does not match extent', re.I)),
     ('i_blocks', re.compile(r'\bi_blocks is \d+, should be \d+', re.I)),
+    # A block number at or past s_blocks_count. This is the direct evidence
+    # that a resize published metadata for capacity the superblock never
+    # accepted; the group-add seed (192 MiB device / 32768 blocks) produced it
+    # at blocks 32770-32784 in the 2026-12-02 campaign.
+    ('illegal_block', re.compile(r'illegal block', re.I)),
+    # When more than ten blocks are illegal e2fsck stops listing them and asks
+    # whether to clear the whole inode. That is one problem, not a new shape.
+    ('invalid_inode', re.compile(r'Too many illegal blocks', re.I)),
     ('dtime', re.compile(r'Deleted inode \d+ has zero dtime', re.I)),
     ('dotdot', re.compile(r"'\.\.' in .* is .*, should be", re.I)),
     ('dir_link', re.compile(r'is a link to directory', re.I)),
@@ -83,9 +91,13 @@ E2FSCK_CLASSES = (
 # ("Inode 23 ref count ... Fix? no"), which is why the pure-prompt test is
 # separate from "the line ended with a prompt".
 E2FSCK_PURE_PROMPT = re.compile(
-    r'^(?:Fix|Clear|Abort|Ignore)\?\s*(?:yes|no)$|'
+    r'^(?:Fix|Clear|Abort|Ignore|Suppress)[? ]*'
+    r'(?:messages|inode)?\??\s*(?:yes|no)$|'
     r'^(?:Connect to|Rename to)\b.*\?\s*(?:yes|no)$|^IGNORED\.$', re.I)
 E2FSCK_INLINE_PROMPT = re.compile(r'\?\s*(?:yes|no)\s*$', re.I)
+# ``IGNORED.`` terminates a per-block record. It is not a prompt the user can
+# answer: e2fsck prints it because -n was given.
+E2FSCK_IGNORED_END = re.compile(r'\bIGNORED\.\s*$', re.I)
 E2FSCK_BOILERPLATE = ('e2fsck ', 'Pass ', '/tmp/', 'e2fsck_rc=')
 
 # Kept as a union of the class patterns for callers that only need the old
@@ -115,6 +127,11 @@ def e2fsck_problem_records(text):
     have no prompt of their own. Records are therefore accumulated until a
     blank line, a pass header, the file summary, or a pure prompt.
 
+    ``IGNORED.`` ends a record too. e2fsck prints one line per illegal block
+    ("Illegal block #2060 (32770) in inode 7.  IGNORED."), and treating the
+    whole run as one record collapsed a hundred of them into a single string
+    whose class set no longer said how many blocks were bad.
+
     The distinction that matters is between a *problem* line and a *prompt*
     line: treating every line ending in "? no" as a prompt dropped all of
     "Entry ... Clear? no" and "Inode ... Fix? no", which is why the earlier
@@ -136,7 +153,7 @@ def e2fsck_problem_records(text):
             flush()
             continue
         pending.append(line)
-        if E2FSCK_INLINE_PROMPT.search(line):
+        if E2FSCK_INLINE_PROMPT.search(line) or E2FSCK_IGNORED_END.search(line):
             flush()
     flush()
     return records
@@ -301,6 +318,44 @@ def adaptation_evidence(round_dir):
     if not match:
         return {}
     return {key: int(value) for key, value in re.findall(r'(\w+)=(\d+)', match.group(1))}
+
+
+def prefill_evidence(round_dir):
+    """The state the prefill left the filesystem in.
+
+    ``prefill_rounds`` alone does not describe the state. ``guest-round.sh``
+    appends 4 MiB blocks until one fails, so the last append can be a short
+    write and the end usage varies: on 2026-12-02 the acl-mode rounds all
+    recorded ``prefill_rounds=6`` yet ended at 26964, 26968 or 26972 used KiB.
+    A controlled repeat (one base image, one program, four rounds) reproduced
+    that spread and reached site 588 in none of them, so this field records
+    the state for inspection; it is not a diagnosis of any missing point.
+    """
+    text = read_text(Path(round_dir) / 'prefill.txt')
+    rounds = re.search(r'prefill_rounds=(\d+)', text)
+    used = free = total = None
+    for line in text.splitlines():
+        match = re.match(r'/dev/\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%', line.strip())
+        if match:
+            total, used, free = (int(match.group(1)), int(match.group(2)),
+                                 int(match.group(3)))
+            break
+    return dict(rounds=int(rounds.group(1)) if rounds else None,
+                total_kb=total, used_kb=used, free_kb=free)
+
+
+def plan_reached(plans):
+    """Did every planned fault actually fire?
+
+    A plan whose point was never entered proves nothing about that point: the
+    program took a different path (here: the gate call failed earlier). Kept
+    separate from "reached but produced no finding", which is a real
+    non-reproduction.
+    """
+    plans = list(plans or ())
+    if not plans:
+        return None
+    return all(plan.get('status') == 'injected' for plan in plans)
 
 
 def error_evidence(round_dir):
@@ -602,6 +657,8 @@ def analyze(round_dir, metadata, policies, plan, run):
                          before_mismatches=before_mismatch,
                          after_mismatches=after_mismatch),
         adaptation=adaptation_evidence(round_dir),
+        prefill=prefill_evidence(round_dir),
+        plan_reached=plan_reached(report.get('plans')),
         coverage=dict(error=coverage['error'], saturated=coverage['saturated'],
                       raw_count=coverage['raw_count'],
                       pc_count=len(coverage['pcs']), edge_count=len(coverage['edges'])),

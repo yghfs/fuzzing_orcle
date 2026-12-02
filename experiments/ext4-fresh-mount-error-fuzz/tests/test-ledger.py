@@ -249,6 +249,51 @@ def test_defect_summary_ignores_injected_provenance(tmp):
     assert defects[0]['models'] == ['delalloc_global_reservation'], defects
 
 
+def test_confirmation_excludes_precondition_failures(tmp):
+    """A replay that never fired the fault is not a failed reproduction.
+
+    In the 2026-12-02 run one mkdir_atomicity signature recorded 1/3: one
+    attempt reproduced it and two never reached the planned point. Those two
+    cannot say anything about the defect's stability, so they are reported as
+    ``precondition_not_met`` and excluded from the ratio.
+    """
+    campaign = make_campaign(tmp)
+    signature = dict(sources=['failed_chmod_acl_update'],
+                     models=['acl_mode_consistency'], e2fsck=[])
+    campaign.findings = [dict(run=1, program='program-0000', round='program-0000/round-0000',
+                              signature=signature)]
+    round_dir = tmp / 'program-0000' / 'round-0000'
+    round_dir.mkdir(parents=True)
+    (round_dir / 'plan.json').write_text(json.dumps([[1, 588, 1, 7]]))
+
+    progs = [fuzz.Program(ident='program-0000', folder=tmp, meta={})]
+    campaign.programs = progs
+    outcomes = [
+        # first replay reproduces; the other two never reach the point
+        (True, True),
+        (False, False),
+        (False, False),
+    ]
+    executed = []
+
+    def fake_execute(prog, plan, lane):
+        fired, finding = outcomes[len(executed)]
+        executed.append(1)
+        return dict(
+            finding=finding, signature=signature if finding else {},
+            e2fsck=dict(rc=4 if finding else 0, classes=[]),
+            report=dict(plan_reached=fired, prefill=dict(used_kb=26968),
+                        session=dict(injected=int(fired))))
+
+    campaign.execute = fake_execute
+    results = campaign.confirm_findings(3)
+    assert len(results) == 1, results
+    row = results[0]
+    assert row['reproduced'] == 1, row
+    assert row['attempts_with_fault'] == 1, row
+    assert row['precondition_not_met'] == 2, row
+
+
 def main():
     import tempfile
     tests = [value for name, value in sorted(globals().items()) if name.startswith('test_')]

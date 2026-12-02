@@ -1265,6 +1265,15 @@ class Campaign:
         of ext4's error handling; one that does not is evidence that the
         injection contract (or the execution) was unstable. The two need
         different follow-up, so they are separated here instead of in prose.
+
+        A replay can also fail to reach the exit at all, which is neither: the
+        program took a different path. On 2026-12-02 no single-point plan
+        missed its point (0 of 1,135), while 64% of pair plans missed one --
+        and in 220 of 232 cases the pair shared a single syscall and the
+        *first* point was injected, so the fault changed the control flow and
+        the second exit was never executed. A confirmation replay that hits
+        this is recorded as ``precondition_not_met`` and excluded from the
+        ratio rather than counting against reproducibility.
         """
         groups = collections.OrderedDict()
         for finding in self.findings:
@@ -1286,7 +1295,8 @@ class Campaign:
                                     error='round artifacts missing'))
                 continue
             plan = tuple(tuple(int(v) for v in item) for item in json.loads(plan_path.read_text()))
-            reproduced, outcomes = 0, []
+            reference = analysis.prefill_evidence(round_dir)
+            reproduced, reached, outcomes = 0, 0, []
             for attempt in range(repeats):
                 self.lane = 'E'
                 feedback = self.execute(prog, plan, 'E')
@@ -1296,20 +1306,35 @@ class Campaign:
                 # provenance, not part of the defect's identity.
                 matched = bool(feedback['finding']) and \
                     signature_key(feedback['signature']) == key
-                reproduced += int(matched)
+                # ``plan_reached is False`` means a planned point was never
+                # entered -- the fault did not fire, so this attempt cannot
+                # count for or against reproducibility.
+                fired = feedback['report'].get('plan_reached') is not False
+                reached += int(fired)
+                reproduced += int(matched and fired)
+                prefill = feedback['report'].get('prefill') or {}
                 outcomes.append(dict(attempt=attempt,
                                      run=self.run_id,
                                      e2fsck=feedback['e2fsck'],
                                      round_finding=feedback['finding'],
+                                     plan_reached=fired,
+                                     prefill_used_kb=prefill.get('used_kb'),
+                                     prefill_reference_kb=reference.get('used_kb'),
                                      signature=feedback['signature']))
+            attempts = reached
             results.append(dict(signature=finding.get('signature'),
                                 key=[list(part) for part in key],
                                 program=finding['program'],
                                 round=finding['round'], plan=[list(p) for p in plan],
                                 repeats=repeats, reproduced=reproduced,
+                                attempts_with_fault=attempts,
+                                precondition_not_met=repeats - attempts,
+                                prefill_reference=reference,
                                 outcomes=outcomes))
-            print(f'[confirm] {signature_text(key)} -> {reproduced}/{repeats} reproduced '
-                  f'({finding["program"]})', flush=True)
+            print(f'[confirm] {signature_text(key)} -> {reproduced}/{attempts} reproduced '
+                  f'({finding["program"]}'
+                  f'{f", {repeats - attempts} precondition not met" if attempts != repeats else ""})',
+                  flush=True)
         (self.run / 'confirmation.json').write_text(json.dumps(results, indent=1) + '\n')
         return results
 

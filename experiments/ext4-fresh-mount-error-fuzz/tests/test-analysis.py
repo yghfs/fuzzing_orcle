@@ -72,6 +72,11 @@ Fix? no
 Block bitmap differences: Group 0 block bitmap does not match checksum.
 IGNORED.
 
+Illegal block #2060 (32770) in inode 7.  IGNORED.
+Illegal block #3084 (32771) in inode 7.  IGNORED.
+Too many illegal blocks in inode 7.
+Clear inode? no
+
 /tmp/example/image.ext4: ********** WARNING: Filesystem still has errors **********
 
 /tmp/example/image.ext4: 27/4096 files (7.4% non-contiguous), 1318/16384 blocks
@@ -84,7 +89,7 @@ def test_e2fsck_classes_cover_every_recorded_shape():
         'ref_count', 'i_blocks', 'extent_checksum', 'dtime', 'duplicate_entry',
         'nonunique_name', 'dir_link', 'deleted_inode', 'filetype', 'dotdot',
         'unattached_inode', 'free_blocks', 'block_bitmap', 'inode_bitmap',
-        'bitmap_checksum', 'dirent',
+        'bitmap_checksum', 'dirent', 'illegal_block', 'invalid_inode',
     }
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'e2fsck.txt').write_text(SAMPLE)
@@ -112,6 +117,21 @@ def test_problem_is_not_swallowed_by_its_prompt():
     # Prompt-only lines and action lines must not become classes.
     classes = analysis.defect_classes(records)
     assert 'Fix? no' not in classes and 'IGNORED.' not in classes
+
+
+def test_ignored_ends_each_illegal_block_record():
+    """e2fsck prints one IGNORED. line per illegal block.
+
+    Accumulating until a blank line merged a hundred of them into one record,
+    so the class set no longer carried a per-block identity and the text grew
+    to the whole run. Each block must be its own record.
+    """
+    records = analysis.e2fsck_problem_records(SAMPLE)
+    illegal = [record for record in records if 'Illegal block #' in record]
+    assert len(illegal) == 2, illegal
+    assert all(record.count('IGNORED') == 1 for record in illegal), illegal
+    too_many = [record for record in records if 'Too many illegal blocks' in record]
+    assert len(too_many) == 1, too_many
 
 
 def test_counter_models_keep_every_kernel_model():
@@ -192,6 +212,36 @@ def test_unparsed_e2fsck_failure_is_never_an_empty_signature():
     assert evidence['rc'] == 4
     assert evidence['classes'] == ['unclassified'], evidence
     assert evidence['problems'][0]['text'].startswith('e2fsck_rc=4')
+
+
+def test_prefill_state_is_recorded_and_distinguishes_runs():
+    """prefill_rounds alone does not describe the state the prefill left.
+
+    All acl-mode rounds on 2026-12-02 recorded prefill_rounds=6 but ended at
+    26964, 26968 or 26972 used KiB, so the round's end state has to travel with
+    the evidence. This records the state; it does not claim the variance
+    explains any particular missing site (see the campaign notes).
+    """
+    text = ('prefill_rounds=6\n'
+            'Filesystem     1024-blocks  Used Available Capacity Mounted on\n'
+            '/dev/loop0           27620 26964         0     100% /mnt/fuzz\n')
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, 'prefill.txt').write_text(text)
+        evidence = analysis.prefill_evidence(tmp)
+    assert evidence == dict(rounds=6, total_kb=27620, used_kb=26964, free_kb=0), evidence
+    # No prefill file: an empty record, not an exception.
+    with tempfile.TemporaryDirectory() as tmp:
+        assert analysis.prefill_evidence(tmp) == dict(
+            rounds=None, total_kb=None, used_kb=None, free_kb=None)
+
+
+def test_plan_reached_distinguishes_missed_point_from_no_finding():
+    """A plan whose point was never entered proves nothing about that point."""
+    assert analysis.plan_reached([]) is None, 'discovery makes no claim'
+    assert analysis.plan_reached([dict(status='injected')]) is True
+    assert analysis.plan_reached([dict(status='not_reached')]) is False
+    assert analysis.plan_reached([dict(status='injected'),
+                                  dict(status='not_reached')]) is False
 
 
 def test_resize_blockers_are_excused_only_for_resize():

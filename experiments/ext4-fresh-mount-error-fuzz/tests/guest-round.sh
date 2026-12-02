@@ -92,6 +92,12 @@ sync
 #     acl-prep runs first: the shared ACL block has to exist while there are
 #     still free blocks, because creating it after the fill fails with ENOSPC
 #     and then no ACL exists for chmod to rewrite.
+#
+#     The end state is recorded in prefill.txt because it is not implied by
+#     the round count alone (see scripts/analysis.py:prefill_evidence). It is
+#     deliberately NOT forced to a canonical value: writing block by block
+#     instead of 4 MiB at a time was measured on 2026-12-02 and did not remove
+#     the variance, so the fill is left as it is and the state is recorded.
 if [ "$prefill" -gt 0 ] 2>/dev/null; then
   if [ -x /tmp/fm/acl-prep ]; then
     /tmp/fm/acl-prep "$mnt" > "$out/acl-prep.txt" 2>&1 || \
