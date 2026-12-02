@@ -41,6 +41,34 @@ import vm  # noqa: E402
 DEFAULT_UUID = '0b7a1c9e-3f2d-4a55-9c1e-7d4b2a6f8c11'
 DEFAULT_HASH_SEED = '5e3c8a41-9b26-4c7d-8f10-2a4d6e8f1b33'
 
+
+def merge_features(base, override):
+    """Merge an mke2fs feature override into the campaign feature set.
+
+    A seed may need ``ea_inode`` while the campaign mounts with
+    ``usrquota,grpquota`` (which adds ``quota`` at format time). Replacing the
+    campaign features with the seed's would format an image that cannot be
+    mounted with the campaign's options; concatenating would leave two
+    contradictory ``orphan_file`` tokens. The last token wins per feature, and
+    the campaign's features come first because they describe the mount contract
+    every round shares.
+    """
+    if not override:
+        return base
+    tokens = {}
+
+    def absorb(text):
+        for token in (text or '').split(','):
+            token = token.strip()
+            if token:
+                # True means the feature is enabled; a leading ^ disables it.
+                tokens[token.lstrip('^')] = not token.startswith('^')
+
+    absorb(base)
+    absorb(override)
+    return ','.join(('' if enabled else '^') + name
+                    for name, enabled in tokens.items())
+
 KEYS = efi_feedback.KEYS
 
 
@@ -124,6 +152,17 @@ class Program:
     # Points this program's queue used to hold but which the campaign has since
     # proven fruitless. Kept for the log, not for scheduling.
     dropped_exhausted: int = 0
+    # Set for the verbatim seed sweep: the seed stem, and the base image that
+    # seed must run on. A resize seed wrote its literal block numbers against
+    # one filesystem geometry (group-add needs a full last group and device
+    # slack; group-extend needs room in the last group), so the image is part
+    # of the program, not a campaign-wide constant.
+    seed_source: str | None = None
+    base_image: dict | None = None
+    # Rounds of 4 MiB prefill before the workload. A seed may require this to
+    # build an ENOSPC precondition (acl-mode: 32 MiB image, 100 rounds); a
+    # generated program inherits the campaign-wide --prefill value.
+    prefill: int = 0
 
     def budget(self, args):
         """Total variants this program may run: the sweep plus the combo budget."""
@@ -246,9 +285,64 @@ class Campaign:
                            for name in ('I', 'E')}
         self.base_sha = None
         self.policies = json.loads((HERE / 'config/injection.json').read_text())['policies']
+        # Per-seed image geometry, and the base images actually built for this
+        # campaign. The default image stays at ``base.ext4``; a seed that
+        # declares its own geometry gets ``base-<size>-<blocks>.ext4``.
+        self.seed_geometry = self.load_seed_geometry()
+        self.base_images = {}
+        # Seed programs discovered during the sweep but not yet given their
+        # error variants. They are parked here, not discarded; see the loop.
+        self.pending_programs = collections.deque()
+        self.seeds = sorted((HERE / 'syzgen/seeds').glob('*.syz'))
         shutil.copy2(HERE / 'config/sites.json', self.run / 'sites.json')
         (self.run / 'executions.jsonl').open('w').close()
         self.seed_corpus()
+
+    @staticmethod
+    def geometry_key(size_mb, fs_blocks, features):
+        """Stable identity for one base-image geometry and feature set."""
+        return f'{int(size_mb)}:{int(fs_blocks or 0)}:{features}'
+
+    def default_geometry_key(self):
+        return self.geometry_key(self.args.image_size, self.args.fs_blocks,
+                                 self.base_features())
+
+    def load_seed_geometry(self):
+        """Read per-seed image requirements from syzgen/seeds/geometry.json.
+
+        A seed that declares a geometry is a seed whose literals were written
+        against that exact filesystem: group-add's block bitmap is 0x8011 in
+        group 1, which only exists when the formatted filesystem ends on a
+        group boundary and the device has a spare group; group-extend's ioctl
+        argument grows into device blocks the filesystem does not own. Running
+        either on the campaign default (64 MiB, whole device) cannot reach its
+        site, which is why sites 593 and 597 stayed at zero candidates even
+        after the seeds were added.
+        """
+        path = HERE / 'syzgen/seeds/geometry.json'
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text())
+        specs = data.get('seeds') or {}
+        known = {seed.stem for seed in (HERE / 'syzgen/seeds').glob('*.syz')}
+        unknown = sorted(set(specs) - known)
+        if unknown:
+            raise SystemExit(f'{path} names unknown seeds: {", ".join(unknown)}')
+        geometry = {}
+        for stem, spec in specs.items():
+            size = int(spec.get('image_size') or self.args.image_size)
+            blocks = int(spec.get('fs_blocks') or 0)
+            prefill = int(spec.get('prefill') or 0)
+            features = spec.get('features')
+            if features is not None:
+                features = str(features).strip()
+            if size <= 0 or blocks < 0 or prefill < 0:
+                raise SystemExit(f'invalid geometry for seed {stem}: {spec}')
+            geometry[stem] = dict(image_size=size, fs_blocks=blocks,
+                                  prefill=prefill, features=features,
+                                  sites=list(spec.get('sites') or ()),
+                                  reason=str(spec.get('reason') or ''))
+        return geometry
 
     def seed_corpus(self):
         """Start from the generator's preset programs, like syz-manager does.
@@ -268,7 +362,7 @@ class Campaign:
         reachable (probe-site.py proved it) yet stayed at zero candidates for a
         whole 40-execution campaign.
         """
-        seeds = sorted((HERE / 'syzgen/seeds').glob('*.syz'))
+        seeds = self.seeds
         corpus_dir = self.run / 'corpus'
         corpus_dir.mkdir(exist_ok=True)
         entries = []
@@ -276,9 +370,15 @@ class Campaign:
             ident = f'seed-{path.stem}'
             shutil.copy2(path, corpus_dir / f'{ident}.syz')
             self.corpus.append(ident)
-            entries.append(dict(program=ident, run=None, new_pcs=0, new_edges=0,
-                                calls=len(path.read_text().strip().splitlines()),
-                                method='seed'))
+            entry = dict(program=ident, run=None, new_pcs=0, new_edges=0,
+                         calls=len(path.read_text().strip().splitlines()),
+                         method='seed')
+            geometry = self.seed_geometry.get(path.stem)
+            if geometry:
+                entry.update(image_size=geometry['image_size'],
+                             fs_blocks=geometry['fs_blocks'],
+                             geometry_sites=geometry['sites'])
+            entries.append(entry)
         (corpus_dir / 'index.json').write_text(json.dumps(entries, indent=1) + '\n')
         if self.args.sweep_seeds:
             self.seed_sweep = [path for path in seeds]
@@ -307,20 +407,67 @@ class Campaign:
         self.guest.start()
         self.guest.setup()
         features = self.base_features()
-        self.base_sha = self.guest.make_base_image(self.args.uuid, self.args.hash_seed,
-                                                   features=features,
-                                                   size_mb=self.args.image_size,
-                                                   fs_blocks=self.args.fs_blocks or None)
+        # One base image per geometry. The campaign default is always built;
+        # seeds that declare a geometry in geometry.json add theirs. Each image
+        # is formatted twice by make_base_image and must match byte for byte,
+        # so "every variant starts from the same image" remains a checked
+        # premise per geometry, not a campaign-wide assumption.
+        default_size = self.args.image_size
+        default_blocks = self.args.fs_blocks or 0
+        geometries = {}
+
+        def add(size, blocks, image_features, name, source):
+            key = self.geometry_key(size, blocks, image_features)
+            geometry = geometries.setdefault(key, dict(
+                size_mb=int(size), fs_blocks=int(blocks or 0),
+                features=image_features, name=name, sources=[]))
+            if source not in geometry['sources']:
+                geometry['sources'].append(source)
+
+        add(default_size, default_blocks, features, 'base', 'campaign-default')
+        if self.args.sweep_seeds:
+            for seed in self.seeds:
+                spec = self.seed_geometry.get(seed.stem)
+                if not spec:
+                    continue
+                blocks = spec['fs_blocks']
+                seed_features = merge_features(features, spec['features'])
+                suffix = hashlib.sha1(seed_features.encode()).hexdigest()[:8]
+                add(spec['image_size'], blocks, seed_features,
+                    f'base-{spec["image_size"]}-{blocks or "whole"}-{suffix}',
+                    f'seed:{seed.stem}')
+        need_prefill = bool(self.args.prefill) or (
+            self.args.sweep_seeds and any(
+                spec.get('prefill') for spec in self.seed_geometry.values()))
+        for key, geometry in geometries.items():
+            geometry['sha256'] = self.guest.make_base_image(
+                self.args.uuid, self.args.hash_seed,
+                features=geometry['features'],
+                size_mb=geometry['size_mb'],
+                fs_blocks=geometry['fs_blocks'] or None,
+                name=geometry['name'])
+            geometry['path'] = f'{vm.GUEST_ROOT}/{geometry["name"]}.ext4'
+            self.base_images[key] = geometry
+            print(f'base image[{key}] sha256={geometry["sha256"]} '
+                  f'size_mb={geometry["size_mb"]} '
+                  f'fs_blocks={geometry["fs_blocks"] or "whole-device"} '
+                  f'features={geometry["features"]} '
+                  f'sources={",".join(geometry["sources"])}', flush=True)
+        default = self.base_images[self.default_geometry_key()]
+        self.base_sha = default['sha256']
         print(f'base image sha256={self.base_sha} features={features} '
-              f'size_mb={self.args.image_size} '
-              f'fs_blocks={self.args.fs_blocks or "whole-device"} '
+              f'size_mb={default["size_mb"]} '
+              f'fs_blocks={default["fs_blocks"] or "whole-device"} '
               f'prefill={self.args.prefill or "-"} '
               f'mount_options={self.args.mount_options or "-"}', flush=True)
+        (self.run / 'base-images.json').write_text(json.dumps(dict(
+            default=self.default_geometry_key(), images=self.base_images),
+            indent=1) + '\n')
         # acl-prep builds the shared-ACL precondition inside each round's mount.
         # It has to run before the prefill fills the filesystem, so it lives on
         # the guest side as a small static binary rather than in the seed.
         helper = HERE / 'tests/acl-prep'
-        if self.args.prefill and helper.is_file():
+        if need_prefill and helper.is_file():
             self.guest.copy_in(helper, f'{vm.GUEST_ROOT}/acl-prep')
             self.guest.ssh(f'chmod +x {vm.GUEST_ROOT}/acl-prep', check=True)
 
@@ -333,6 +480,7 @@ class Campaign:
         self.run_id += 1
         run_id = self.run_id
         plan = sorted(plan)
+        base = prog.base_image or self.base_images[self.default_geometry_key()]
         round_dir = prog.folder / f'round-{prog.rounds:04d}'
         prog.rounds += 1
         round_dir.mkdir()
@@ -340,7 +488,9 @@ class Campaign:
         (round_dir / 'plan.txt').write_text(efi_feedback.plan_text(plan))
         (round_dir / 'round-context.json').write_text(json.dumps({
             'run': run_id, 'lane': lane, 'program': prog.ident,
-            'base_sha256': self.base_sha,
+            'base_sha256': base['sha256'], 'base_image': base['name'],
+            'base_size_mb': base['size_mb'], 'base_fs_blocks': base['fs_blocks'],
+            'base_features': base['features'], 'prefill': prog.prefill,
             'workload_sha256': prog.meta['sha256']['workload'],
             'plan_size': len(plan), 'injected_plan': bool(plan)}, indent=1) + '\n')
         remote = f'{vm.GUEST_ROOT}/round-{run_id}'
@@ -353,9 +503,9 @@ class Campaign:
         # option: `mount -o 0` then fails with "wrong fs type, bad option" on a
         # perfectly good image. That cost two campaign restarts on 2026-12-01.
         result = self.guest.ssh(
-            f'sh {vm.GUEST_ROOT}/round.sh {remote} {prog.remote} {vm.GUEST_ROOT}/base.ext4 '
+            f'sh {vm.GUEST_ROOT}/round.sh {remote} {prog.remote} {base["path"]} '
             f'{run_id} {self.args.round_timeout} {self.args.uuid} {self.args.hash_seed} '
-            f'"{self.args.mount_options}" {self.args.prefill}',
+            f'"{self.args.mount_options}" {prog.prefill}',
             timeout=self.args.round_timeout + 300)
         (round_dir / 'guest.txt').write_text(result.stdout + result.stderr)
         self.guest.copy_out(remote + '/.', round_dir)
@@ -503,19 +653,48 @@ class Campaign:
             known.add(plan)
             prog.queue.append(plan)
 
+    def base_image_for_seed(self, stem):
+        """The base image a verbatim seed must run on.
+
+        A seed without a geometry entry uses the campaign default. A seed with
+        one must have had its image built during boot; silently falling back to
+        the default would run the seed against a filesystem its literals were
+        not written for and report a harmless zero-candidate round.
+        """
+        spec = self.seed_geometry.get(stem)
+        if spec is None:
+            return self.base_images[self.default_geometry_key()]
+        features = merge_features(self.base_features(), spec['features'])
+        key = self.geometry_key(spec['image_size'], spec['fs_blocks'], features)
+        if key not in self.base_images:
+            raise RuntimeError(f'seed {stem} requires base geometry {key}, '
+                               f'but no such image was built')
+        return self.base_images[key]
+
     def new_program_from_seed(self, path):
         """Compile one seed verbatim and return it as a program.
 
         ``-exact`` skips trimming and prog.Mutate, so the .syz the seed author
         wrote is the program that runs. That is the whole point: a seed written
         to reach a specific error site only reaches it if its calls survive.
+        The seed's declared image geometry follows it into every round.
         """
         ident = f'program-{len(self.programs):04d}'
         folder = self.run / ident
         meta = program_mod.generate_exact(folder, path)
         self.guest.copy_in(folder / 'workload', f'{vm.GUEST_ROOT}/workloads/{ident}')
         self.guest.ssh(f'chmod +x {vm.GUEST_ROOT}/workloads/{ident}', check=True)
-        prog = Program(ident=ident, folder=folder, meta=meta)
+        prog = Program(ident=ident, folder=folder, meta=meta,
+                       seed_source=path.stem,
+                       base_image=self.base_image_for_seed(path.stem),
+                       prefill=(self.seed_geometry.get(path.stem) or {}).get('prefill')
+                       or self.args.prefill)
+        meta['seed_sweep'] = path.stem
+        meta['image_size'] = prog.base_image['size_mb']
+        meta['fs_blocks'] = prog.base_image['fs_blocks']
+        meta['image_features'] = prog.base_image['features']
+        meta['prefill'] = prog.prefill
+        (folder / 'program.json').write_text(json.dumps(meta, indent=2) + '\n')
         self.programs.append(prog)
         return prog
 
@@ -534,7 +713,9 @@ class Campaign:
             length_mode=self.args.length_mode)
         self.guest.copy_in(folder / 'workload', f'{vm.GUEST_ROOT}/workloads/{ident}')
         self.guest.ssh(f'chmod +x {vm.GUEST_ROOT}/workloads/{ident}', check=True)
-        prog = Program(ident=ident, folder=folder, meta=meta)
+        prog = Program(ident=ident, folder=folder, meta=meta,
+                       base_image=self.base_images[self.default_geometry_key()],
+                       prefill=self.args.prefill)
         self.programs.append(prog)
         return prog
 
@@ -644,18 +825,48 @@ class Campaign:
             exhausted_pairs=sorted([list(p) for p in self.exhausted_pairs]),
             pair_stale={f'{s}:{c}': n for (s, c), n in self.pair_stale.items()},
             dropped_plans=self.dropped_plans,
+            # Per-seed geometry and the parked seed programs: a campaign
+            # interrupted during the sweep must show which images were built
+            # and which programs still owed their error variants.
+            base_images=self.base_images,
+            pending_seeds=[path.stem for path in self.seed_sweep],
+            pending_programs=[prog.ident for prog in self.pending_programs],
             programs=[self.program_record(p) for p in self.programs])
         (self.run / 'state.json').write_text(json.dumps(state, indent=1) + '\n')
 
     def program_record(self, prog):
         modelled, unmodelled = prog.untried(self.args.modelled_sites)
+        base = prog.base_image or {}
         return dict(id=prog.ident, calls=prog.meta['call_count'],
                     method=prog.meta['method'], admitted=prog.admitted,
+                    seed_source=prog.seed_source,
+                    image_size=base.get('size_mb'), fs_blocks=base.get('fs_blocks'),
+                    image_features=base.get('features'), prefill=prog.prefill,
                     candidates=len(prog.candidates), rounds=prog.rounds,
                     variants=prog.variants, points_reached=prog.points_reached,
                     cover_target=prog.cover_target, stagnant_roots=prog.stagnant_roots,
                     dropped_exhausted=prog.dropped_exhausted,
                     untried_modelled=modelled, untried_unmodelled=unmodelled)
+
+    def note_variant_result(self, prog, novel, new_roots):
+        """Update the per-program stagnation clocks after one error variant.
+
+        The single-point sweep is not evidence of stagnation: every execution
+        aims at a different exit, so "no new error coverage" is the expected
+        outcome. The sweep's last execution resets the clocks *after* its own
+        result is accounted for; before 2026-12-01 the reset happened before
+        the increment, so that execution seeded the combination phase with
+        ``stagnant=1`` and ``--switch-after 6`` fired at the fifth combination
+        instead of the sixth. The latest 3-hour log showed the symptom
+        directly: 51 programs exited "stagnant after N-1/N variants" while the
+        warning claimed the rule could never fire before the budget.
+        """
+        if prog.cover_target and prog.variants == prog.cover_target:
+            prog.stagnant = 0
+            prog.stagnant_roots = 0
+            return
+        prog.stagnant = 0 if novel else prog.stagnant + 1
+        prog.stagnant_roots = 0 if new_roots else prog.stagnant_roots + 1
 
     # -- main loop ---------------------------------------------------------
     def run_campaign(self):
@@ -667,6 +878,12 @@ class Campaign:
         ``switch_after`` consecutive variants of *that program* add no error
         coverage. Input mutation then produces the next program from the lane I
         corpus, and its discovery execution restarts the cycle.
+
+        With ``--sweep-seeds`` the verbatim seeds come first, but only their
+        discovery runs: each seed is parked in ``pending_programs`` and
+        resumed for its error variants after the last seed has been
+        discovered. That keeps the sweep's "run every seed as written" promise
+        without starving the seeds of the plan budget they were written for.
 
         Stagnation is per program. A campaign-wide counter made the third
         variant of every program the last one, which cost 137 programs their
@@ -693,18 +910,17 @@ class Campaign:
               f'pair_stale_after={self.args.pair_stale_after} '
               f'root_switch_after={self.args.root_switch_after or "-"} '
               f'mutate_prob={self.args.mutate_prob}', flush=True)
-        # The stagnation rule can only fire inside the combination phase, which
-        # is exactly --variants-per-program executions long (the sweep before it
-        # is exempt). A switch_after at or above that length means the rule is
-        # dead code: the budget always runs out first. The 2026-11-30 log showed
-        # "stagnant=7/10" at exit, which reads as the rule nearly firing when it
-        # could never fire at all.
+        # The sweep's last execution resets the stagnation clocks, so the rule
+        # can only fire inside the combination phase, which is exactly
+        # --variants-per-program executions long. A switch_after at or above
+        # that length means the rule cannot fire before the budget runs out:
+        # programs end on "budget" or "queue_empty", never "stagnant".
         if switch_after >= self.args.variants_per_program:
             print(f'[sched] warning: switch_after={switch_after} >= '
                   f'variants_per_program={self.args.variants_per_program}; the stagnation '
-                  f'rule cannot fire before the budget runs out, so every program will '
-                  f'exit on "budget". Pass a smaller --switch-after to make it effective.',
-                  flush=True)
+                  f'rule cannot fire before the per-program budget runs out, so programs '
+                  f'will exit on "budget" or "queue_empty", never "stagnant". Pass a '
+                  f'smaller --switch-after to make it effective.', flush=True)
         while True:
             if duration:
                 if time.monotonic() - started > duration:
@@ -716,17 +932,28 @@ class Campaign:
                       if current else None)
             ready = reason is None and current is not None
             if self.seed_sweep:
-                # The seed sweep runs first and unconditionally: a seed is only
-                # useful if it is executed as written, and deferring it until
-                # the scheduler happens to switch programs means most seeds
-                # never run at all (the first campaign with --sweep-seeds got
-                # through two of fourteen).
+                # Discovery for every verbatim seed runs first and
+                # unconditionally: a seed is only useful if it is executed as
+                # written, and deferring it until the scheduler happens to
+                # switch programs means most seeds never run at all (the first
+                # campaign with --sweep-seeds got through two of fourteen).
+                # The program being displaced is parked, not discarded: its
+                # reachable points still get their error variants after the
+                # sweep. Before 2026-12-01 every seed except the last was
+                # dropped here, so 596's only candidate (reached by the
+                # collapse-range seed) was never injected.
+                if current is not None and current.queue:
+                    self.pending_programs.append(current)
+                    print(f'[sched] park {current.ident} for after the seed sweep '
+                          f'({len(current.queue)} plans, seed {current.seed_source})',
+                          flush=True)
                 path = self.seed_sweep.pop(0)
                 self.lane = 'I'
                 current = self.new_program_from_seed(path)
                 feedback = self.execute(current, (), 'I')
                 new_pcs, new_edges, novel = self.lane_i_signal(feedback)
                 self.lane_stats['I']['programs'] += 1
+                self.lane_stats['I']['novel'] += int(novel)
                 current.candidates = feedback['report']['candidates']
                 current.points_reached = len(feedback['keys'])
                 current.queue = self.plan_queue(current)
@@ -740,10 +967,22 @@ class Campaign:
                                  method='seed_sweep',
                                  candidates=len(current.candidates)))
                 print(f'[I] run={self.run_id} {current.ident} (verbatim seed '
-                      f'{path.stem}) calls={current.meta["call_count"]} '
+                      f'{path.stem}, image {current.base_image["size_mb"]}MiB/'
+                      f'{current.base_image["fs_blocks"] or "whole"} blocks/'
+                      f'{current.base_image["features"]}, prefill {current.prefill or "-"}) '
+                      f'calls={current.meta["call_count"]} '
                       f'candidates={len(current.candidates)} '
                       f'sites={",".join(str(c["site_id"]) for c in current.candidates[:10])}',
                       flush=True)
+                if not self.seed_sweep and current.queue:
+                    # Park the last seed too, so the parked programs run their
+                    # variants in discovery order (seed 0 first), not last-in
+                    # first-out.
+                    self.pending_programs.append(current)
+                    print(f'[sched] park {current.ident} for after the seed sweep '
+                          f'({len(current.queue)} plans, seed {current.seed_source})',
+                          flush=True)
+                    current = None
                 self.save_state()
                 continue
             if not ready:
@@ -758,6 +997,16 @@ class Campaign:
                           f'leaving {modelled} modelled + {unmodelled} unmodelled '
                           f'untried plans; dropped {current.dropped_exhausted} '
                           f'retired-point plans', flush=True)
+                # Seed programs parked during the sweep resume here before any
+                # generated program is allowed to start.
+                if self.pending_programs:
+                    current = self.pending_programs.popleft()
+                    remaining = max(0, current.cover_target - current.variants)
+                    print(f'[sched] resume {current.ident} (seed '
+                          f'{current.seed_source or "-"}) with {len(current.queue)} '
+                          f'plans, {remaining} sweep variants left', flush=True)
+                    self.save_state()
+                    continue
                 self.lane = 'I'
                 current = self.new_program()
                 feedback = self.execute(current, (), 'I')
@@ -828,16 +1077,9 @@ class Campaign:
                 # plan that proved the point empty is itself still recorded:
                 # the ledger keeps the evidence, the queues stop paying for it.
                 self.retire_pairs(stale)
-                # A sweep of single points is not stagnation: each one aims at
-                # a different exit, so "no new error coverage" says nothing
-                # about the program's remaining value. Reset when the sweep
-                # completes so the combination phase starts with a clean clock
-                # instead of inheriting the sweep's count and stopping at once.
-                if current.variants == current.cover_target:
-                    current.stagnant = 0
-                    current.stagnant_roots = 0
-                current.stagnant = 0 if novel else current.stagnant + 1
-                current.stagnant_roots = 0 if new_roots else current.stagnant_roots + 1
+                # The sweep's last execution resets the clocks after its own
+                # result has been recorded; see note_variant_result().
+                self.note_variant_result(current, novel, new_roots)
                 # "no-new-error-cov", not "dropped": 48 of the 160 error
                 # variants in the 2026-11-30 run reported a finding while
                 # adding no coverage, so the old word read as a verdict on the
@@ -900,6 +1142,10 @@ class Campaign:
                       # points" usually hides.
                       funnel=self.funnel_summary(),
                       base_features=self.base_features(),
+                      base_images=self.base_images,
+                      base_geometry=self.default_geometry_key(),
+                      pending_seeds=[path.stem for path in self.seed_sweep],
+                      pending_programs=[prog.ident for prog in self.pending_programs],
                       mount_options=self.args.mount_options,
                       programs=[self.program_record(p) for p in self.programs])
         (self.run / 'report.json').write_text(json.dumps(report, indent=1) + '\n')
@@ -946,11 +1192,18 @@ class Campaign:
         link count reproduced by many programs. Counting records makes a
         campaign look like it is still discovering things when it is re-finding
         one mechanism, so the report carries the grouping explicitly.
+
+        The group key is ``signature_key``, the same key the root-cause ledger
+        uses. It deliberately excludes the ``injected`` provenance flag: a
+        defect is identified by what e2fsck and the checker saw, not by whether
+        this particular execution had a fault plan. Grouping on the raw JSON
+        split the empty-signature bucket into two defects on 2026-12-01 purely
+        because one finding came from an empty-plan execution.
         """
         groups = collections.OrderedDict()
         for finding in self.findings:
             signature = finding.get('signature') or {}
-            key = json.dumps(signature, sort_keys=True)
+            key = signature_key(signature)
             entry = groups.setdefault(key, dict(signature=signature, runs=[], programs=[],
                                                 e2fsck=set(), models=set()))
             entry['runs'].append(finding['run'])
@@ -958,11 +1211,12 @@ class Campaign:
                 entry['programs'].append(finding['program'])
             entry['e2fsck'].update(signature.get('e2fsck') or [])
             entry['models'].update(signature.get('models') or [])
-        return [dict(signature=entry['signature'], count=len(entry['runs']),
+        return [dict(signature=entry['signature'], key=[list(part) for part in key],
+                     count=len(entry['runs']),
                      first_run=min(entry['runs']), last_run=max(entry['runs']),
                      programs=len(entry['programs']),
                      e2fsck=sorted(entry['e2fsck']), models=sorted(entry['models']))
-                for entry in groups.values()]
+                for key, entry in groups.items()]
 
     def enqueue_combinations(self, prog, plan):
         """Queue two-point combinations that contain ``plan``'s point.
@@ -1014,19 +1268,20 @@ class Campaign:
         """
         groups = collections.OrderedDict()
         for finding in self.findings:
-            key = json.dumps(finding.get('signature') or {}, sort_keys=True)
-            groups.setdefault(key, finding)
+            groups.setdefault(signature_key(finding.get('signature')), finding)
         if not groups:
             print('[confirm] no findings to replay', flush=True)
             return []
         by_ident = {prog.ident: prog for prog in self.programs}
         results = []
-        for signature, finding in groups.items():
+        for key, finding in groups.items():
             prog = by_ident.get(finding['program'])
             round_dir = self.run / finding['round']
             plan_path = round_dir / 'plan.json'
             if prog is None or not plan_path.is_file():
-                results.append(dict(signature=json.loads(signature), program=finding['program'],
+                results.append(dict(signature=finding.get('signature'),
+                                    key=[list(part) for part in key],
+                                    program=finding['program'],
                                     round=finding['round'], repeats=0, reproduced=0,
                                     error='round artifacts missing'))
                 continue
@@ -1037,19 +1292,23 @@ class Campaign:
                 feedback = self.execute(prog, plan, 'E')
                 # A replay is not a new campaign execution: it confirms an
                 # existing finding, so it must not add coverage or findings.
+                # Match on the ledger key, not the raw JSON: ``injected`` is
+                # provenance, not part of the defect's identity.
                 matched = bool(feedback['finding']) and \
-                    json.dumps(feedback['signature'], sort_keys=True) == signature
+                    signature_key(feedback['signature']) == key
                 reproduced += int(matched)
                 outcomes.append(dict(attempt=attempt,
                                      run=self.run_id,
                                      e2fsck=feedback['e2fsck'],
                                      round_finding=feedback['finding'],
                                      signature=feedback['signature']))
-            results.append(dict(signature=json.loads(signature), program=finding['program'],
+            results.append(dict(signature=finding.get('signature'),
+                                key=[list(part) for part in key],
+                                program=finding['program'],
                                 round=finding['round'], plan=[list(p) for p in plan],
                                 repeats=repeats, reproduced=reproduced,
                                 outcomes=outcomes))
-            print(f'[confirm] {signature} -> {reproduced}/{repeats} reproduced '
+            print(f'[confirm] {signature_text(key)} -> {reproduced}/{repeats} reproduced '
                   f'({finding["program"]})', flush=True)
         (self.run / 'confirmation.json').write_text(json.dumps(results, indent=1) + '\n')
         return results
@@ -1136,11 +1395,15 @@ def main():
                              'to fail with ENOSPC, and a 24-call program cannot fill a filesystem '
                              'on its own')
     parser.add_argument('--sweep-seeds', action='store_true',
-                        help='run every syzgen/seeds/*.syz verbatim once, before any generated '
-                             'program. Without it a seed only acts as a mutation parent and the '
-                             'generator rewrites its calls, so a seed written for one error site '
-                             'may never reach it (sites 593-597 stayed at zero candidates for a '
-                             'whole campaign on 2026-12-01 because of this)')
+                        help='run every syzgen/seeds/*.syz verbatim before any generated '
+                             'program, then resume each seed for its error variants. Seeds '
+                             'with an entry in syzgen/seeds/geometry.json get their own base '
+                             'image (size, fs_blocks, features, prefill), because a literal '
+                             'written for one geometry cannot reach its site on another. '
+                             'Without this flag a seed only acts as a mutation parent and the '
+                             'generator rewrites its calls, so a seed written for one error '
+                             'site may never reach it (sites 593-597 stayed at zero candidates '
+                             'for a whole campaign on 2026-12-01 because of this)')
     parser.add_argument('--confirm-findings', type=int, default=0,
                         help='after the campaign, replay each distinct defect this many times '
                              'to separate a reproducible defect from a one-off execution')

@@ -117,6 +117,11 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 > 候选点没试过。现在 `stagnant` 挂在 `Program` 上，默认切换阈值跟随
 > `--variants-per-program`。
 
+开着 `--sweep-seeds` 时，第 1 步对每个种子各做一次（全部在第一个生成程序之前），
+但它们不立刻进入第 2 步：种子被停车，等最后一个种子也完成发现后，再按发现顺序
+逐个执行第 2、3 步。这样"sweep 先跑完"与"每个种子都拿到自己的注入预算"同时成立；
+旧实现只保留最后一个种子的队列，前 13 个种子的可达点从未被注入（见"已知边界"）。
+
 计划队列就是普通的 FIFO：发现执行结束后，按该 program 报告错误点的顺序为**每个可达
 错误点**生成一个单点计划，取队首执行；新生成的计划一律**追加到队尾**，和 syzkaller
 的语料队列一样。队列不做重排序、也不做过滤——排序意味着调度器已经知道哪个计划更有
@@ -163,6 +168,11 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 
 签名相同但出现在两个不同出口上算两个根因：`add_dirent_to_buf` 和 `ext4_rmdir`
 都能留下错误的父目录 link count，但它们不是同一个缺陷。
+
+`defects` / `confirmation.json` 的分组键是 `signature_key`，即
+`(sources, models, e2fsck)` 三组排序元组，**不含 `injected`**。`injected` 是这次
+执行有没有计划，不是缺陷身份：2026-12-01 那轮的空签名桶因为一条 finding 来自
+空计划执行而被拆成两个 defect。
 
 `--confirm-findings N` 在 campaign 结束后对每个缺陷签名重放 N 次，写
 `confirmation.json`（`reproduced/repeats`）。finding 本身都是单次执行，能否复现
@@ -219,9 +229,17 @@ stale_after  injections  kept  findings  sigs  roots_lost
 | **linkat nlink** | **594（新）** | 本轮打通：entered=4, allowed=4 |
 | **punch hole** | **595（新）** | 本轮打通：entered=2, allowed=2 |
 | **collapse range** | **596（新）** | 本轮打通：entered=2, allowed=2 |
-| **group extend** | **593（新）** | 本轮打通：entered=2, allowed=2 |
-| **group add** | **597（新）** | 本轮打通：entered=2, allowed=2 |
+| **group extend** | **593（新）** | probe 打通（entered=2, allowed=2）；campaign 需要 128 MiB/24576 几何 |
+| **group add** | **597（新）** | probe 打通（entered=2, allowed=2）；campaign 需要 192 MiB/32768 几何 |
 | extent 增深 i_blocks | 67（已有） | 本轮用新种子打通：entered=2, allowed=2 |
+
+> 2026-12-01 修正：上表的 "打通" 是 `probe-site.py` 用专门镜像参数跑出来的结果，
+> 不等于 campaign 里可达。那一轮 3 小时 campaign 固定 64 MiB whole-device，
+> 593/597 全 campaign 0 候选；596 只有 collapse-range 种子发现执行报出的 1 个
+> 候选，又因为 seed sweep 丢弃前 13 个种子的队列而从未被注入。现在
+> `syzgen/seeds/geometry.json` 让每个需要特殊镜像的种子自带几何，seed sweep 也会
+> 恢复每个种子的计划队列；短测里 group-add 的 discovery 候选已包含 597、
+> group-extend 已包含 593。
 
 开启 `--sweep-seeds` 后的一轮 60 次 campaign（2026-12-01）：
 
@@ -308,6 +326,35 @@ reached -> supported -> gate_open -> candidate -> injected
 读的标志。Guest 镜像里没有 `quotacheck`/`quotaon`，也不需要——`guest-round.sh` 只在
 工具存在时才调用它们。验证方式是挂载横幅 `Quota mode: journalled` 和站点 149/152
 变成 `injected=1`。
+
+### 每种子镜像几何（`syzgen/seeds/geometry.json`）
+
+一个种子的字面量是相对一张具体文件系统写的，几何不是 campaign 全局常量。
+`geometry.json` 给需要特殊镜像的种子声明 `image_size` / `fs_blocks` / `features` /
+`prefill`，`--sweep-seeds` 在启动时按每个唯一组合各格式化一张 base 镜像：
+
+| 种子 | 几何 | 解锁 |
+|---|---|---|
+| `group-add` | 192 MiB 设备 / 32768 blocks / `^orphan_file` | 597（`ext4_setup_new_descs`）；`verify_group_input()` 要求最后一组正好填满，设备留一个空组 |
+| `group-extend` | 128 MiB 设备 / 24576 blocks / `^orphan_file` | 593（`ext4_group_add_blocks`）；ioctl 只能扩进设备有、文件系统没有的块 |
+| `acl-mode` | 32 MiB / `prefill=100` | R-ACL-MODE；`tests/acl-prep` 先建共享 ACL 块，再填满文件系统 |
+| `ea-inode-ref`, `large-xattr` | 64 MiB / `^orphan_file,ea_inode` | 外部 EA inode / xattr block refs 的前置条件 |
+
+种子 feature 与 campaign feature **合并**而不是替换：`--mount-options
+usrquota,grpquota` 给所有镜像加 `quota`，种子的 `ea_inode` 覆盖不能把 quota 丢掉，
+否则这张镜像挂不上 campaign 的挂载选项。每张 base 仍各自格式化两次并比较
+sha256；`base-images.json` 记录每张镜像的 sha256、几何和来源种子。默认 64 MiB
+镜像的 sha256 保持 `9e77fcb6…` 不变。
+
+`group-add`/`group-extend` 的发现执行会在 checker 里产生
+`trajectory_snapshot_discontinuity`：resize 在区间内改变了文件系统几何，快照轨迹
+本来就无法配对。这不是 harness 失败，也不是缺陷；`analysis.py` 只在同时满足
+**（1）** 只有这两个 consequence blocker、**（2）** 分类里没有
+`persistent_mismatch` / `operation_exit_mismatch`、**（3）** 该轮没有 finding
+时，才把它们记入 `checker_excused_blockers`，round 保持可用。带 finding 的
+round 不豁免——campaign 只给 `complete=true` 的 round 记根因，豁免一条有缺陷的
+round 等于把它从 `root_causes` 里悄悄删掉；不豁免则保持原有行为（finding 仍在
+`findings` 里，ledger 不记账）。
 
 ## 程序生成
 
@@ -476,14 +523,21 @@ python3 -I scripts/replay_dedup.py results/fm-ioctl-20261130-1230 --sweep 4,8,12
 python3 -I scripts/model_reach.py --run results/fm-ioctl-20261130-1230
 ```
 
-两个测试：
+测试：
 
 ```sh
-python3 -I tests/test-ledger.py      # 记账、退休、扇出的单元测试（不启 VM）
+python3 -I tests/test-ledger.py      # 记账、退休、扇出、switch_after 的单元测试
+python3 -I tests/test-scheduler.py   # seed sweep 停车/恢复 + 每种子几何的调度测试
+python3 -I tests/test-analysis.py    # e2fsck 分类、model 映射、resize 豁免
 python3 -I tests/ab-ioctl-fd.py \
   --runtime /tmp/syz-runtime.before.h \
   --runtime /tmp/syz-runtime.after.h  # ioctl fd 修复的定向 A/B（启 VM）
 ```
+
+`test-analysis.py` 在 `results/` 存在时会重新解析全部历史 e2fsck 输出，任何未分类
+problem record 都会让测试失败；`test-scheduler.py` 不启 VM，用 fake guest 驱动
+`Campaign.run_campaign`，断言每个种子都拿到 error variants 且生成程序在 parked
+seed 之后才开始。
 
 **磁盘**：每个 round 目录带 `trace.txt` / `joint.jsonl` / `dmesg.txt` / `workload.c`，
 一次 40 执行约 150 MB，3 小时 campaign 约 5 GB。`/tmp` 若在 tmpfs 上会直接吃内存，
@@ -520,11 +574,15 @@ kernel 与 `build-binding.json` 的哈希一致，避免拿旧站点表跑新内
 
 ```
 results/<campaign>/
-  base-image.txt             base 镜像路径/sha256/verify_sha256/uuid/hash_seed
+  base-image.txt             默认 base 镜像路径/sha256/verify_sha256/uuid/hash_seed
+  base-<size>-<blocks>-<hash>-image.txt
+                             每种子几何的 base 镜像证据（同格式，文件名带几何）
+  base-images.json           本次 campaign 构建的全部 base 镜像（几何、sha256、来源种子）
   sites.json                 analyze_round 需要的站点映射（与 config/ 同哈希）
   executions.jsonl           每次执行一行（lane、计划大小、新信号、dir/fd repairs、
                              e2fsck、checker_finding、offline_finding、round_finding）
-  state.json                 当前累计状态（语料、error pool、各 lane 统计）
+  state.json                 当前累计状态（语料、error pool、各 lane 统计、
+                             base_images、pending_seeds/pending_programs）
   report.json                campaign 结束后的汇总（含 defects 去重、
                              untried_modelled/untried_unmodelled、cover_target）
   confirmation.json          仅 --confirm-findings 时生成：每个缺陷签名的重放结果
@@ -542,6 +600,10 @@ results/<campaign>/
       image.sha256 e2fsck.txt umount.txt seed-*.json
       chain-manifest.json joint.* feedback.json checker/
 ```
+
+`round-context.json` 记录该轮实际使用的 `base_image` / `base_size_mb` /
+`base_fs_blocks` / `base_features` / `prefill`，所以一个 campaign 里混用多种
+镜像几何时，"这一轮是哪个镜像"仍然可查。
 
 `round-*` 与父实验布局一致，`efi_feedback.analyze_round` 与
 `trace_lifecycle` 可原样复用；本实验只在外面加了一层 `scripts/analysis.py`。
@@ -599,6 +661,47 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
 - 计划命中是稳定的：7/7 次 `injected=1`，说明"同一 program + 同一张 pristine
   镜像"确实把 discovery 里记录的 `(site, occurrence, context)` 复现出来了。
 
+## 2026-12-01 修复与验证
+
+这一轮改了五处，全部先复现、再按实测数据修，下面每条都给出证据和测试。
+
+| 问题 | 修复 | 证据 |
+|---|---|---|
+| `delalloc_global_reservation` 不在签名映射里 | 计数器映射改为通用 `model_<name>_violations`，手写别名只负责合并家族；dmesg 的 `source=` 改为可选 | 3 小时 campaign 中 402 次违反 / 201 个 round 落入空签名；短测 site 592 现在带 `models:["delalloc_global_reservation"]` |
+| e2fsck 多类问题未分类 | 按"problem record + prompt"解析，类别表覆盖全部历史输出 | 2,446 个非零 round、3,223 条记录、0 条未分类；`free_blocks`/`block_bitmap`/`bitmap_checksum`/`extent_checksum` 各自成为独立缺陷 |
+| seed sweep 丢弃前 13 个种子的计划队列 | 发现后停车到 `pending_programs`，sweep 结束后按发现顺序恢复 | 短测中 acl-mode 等 12 个种子都拿到 variants；`tests/test-scheduler.py` 固定 |
+| `switch_after` 在扫描最后一条多计一次 | `note_variant_result()`：扫描最后一条记录后清零，不再自增 | 旧 3 小时日志 51 个 program 在 `N-1/N` 退出；`tests/test-ledger.py` 两个用例固定 |
+| resize 种子需要独立镜像几何 | `syzgen/seeds/geometry.json` + 每几何一张 base 镜像 + 每 program 的 `base_image`/`prefill` | 短测构建 5 张镜像；group-add discovery 候选含 597、group-extend 含 593；`tests/test-scheduler.py` 覆盖 |
+
+同轮还修了两个归因细节：
+
+- `defect_summary` / `confirmation.json` 改用 `signature_key`（不含 `injected`），
+  空签名不会再被拆成两个 defect；
+- resize 程序的 `trajectory_snapshot_discontinuity` /
+  `single_writer_unverified_episode` 在没有 finding、没有 `persistent_mismatch`
+  或 `operation_exit_mismatch` 时记入 `checker_excused_blockers`，round 保持
+  `complete=true`；带 finding 的 round 与真实撕裂更新仍判失败。
+
+验证用的 40 次 campaign（`--sweep-seeds --variants-per-program 1
+--no-cover-all-points`，seed 5）结果：
+
+```
+5 张 base 镜像：9e77fcb6(默认) 10f70ae7(32MiB) 6302cc84(ea_inode)
+                55d4b2a7(192MiB/32768) 140351cf(128MiB/24576)
+discovery：acl-mode -> model_acl_mode_consistency_violations=1
+           group-add -> candidates 含 597
+           group-extend -> candidates 含 593
+findings=9 defects=5 roots=5 signatures=5 redundant=3
+site 592 的 finding 现在带 block_bitmap/free_blocks/bitmap_checksum +
+delalloc_global_reservation，不再是空签名
+```
+
+另有一轮同配置 campaign（修复 resize 豁免之前）得到
+`findings=8 defects=5 roots=4`，差异来自两条 resize 种子的 round 当时被判
+`complete=false`、其覆盖未进入记账；修复后这两条 round 不再被丢弃。
+修复前后的 finding 数不可直接比较：归因变化会把原先折叠进空签名的记录拆成
+多个有名字的缺陷。
+
 ## 已知边界
 
 - **`no-new-error-cov` 是覆盖计数器，不是执行结论**：日志里 `[E] ... -> no-new-error-cov`
@@ -607,11 +710,16 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
   `report.json: lane_e_findings_without_new_cov`（每次"无新覆盖"执行平均产出多少
   finding），不要数日志里的这个词。同一份报告还给出
   `lane_e_findings_per_execution`。40 次验证里这两个数是 0.52 和 0.46。
-- **`switch_after` 只可能在组合段生效**：扫描段（前 `cover_target` 次）显式绕过
-  stagnation 判断，组合段长度正好是 `--variants-per-program`。因此
-  `switch_after >= variants_per_program` 时该规则永远来不及触发，program 一定
-  撞预算退出——启动时会打印 warning，`[sched]` 行也会写明退出原因
-  （`budget` / `stagnant` / `queue_empty`）。
+- **`switch_after` 只可能在组合段生效**：扫描段最后一次执行现在会**在记录结果之后**
+  清零 stagnation（`note_variant_result`），组合段长度正好是
+  `--variants-per-program`。因此 `switch_after >= variants_per_program` 时该规则
+  来不及触发，program 只会因 `budget` 或 `queue_empty` 退出——启动时的 warning 和
+  `[sched]` 行的退出原因都按这个语义写。
+  > 2026-12-01 修正：旧代码在 `variants == cover_target` 时先清零、紧接着又给这次
+  > 扫描执行加 1，于是组合段从 `stagnant=1` 起算。3 小时日志里 51 个 program
+  > 在 `N-1/N` 变体就 `stagnant` 退出（例如 11/12），与 warning 的"永远来不及
+  > 触发"直接矛盾；按公式 `switch_after=6` 时第 6 次组合被无条件跳过。现在
+  > `test-ledger.py` 固定了"扫描最后一条不计入组合 stagnation"这个性质。
 - **吞吐**：每次执行包含一次 64 MiB `cp`、一次 mount/umount、一次 `e2fsck -fn`。
   换取的是状态隔离；比持久挂载实验慢，这是设计代价，不是实现缺陷。
 - **umount**：程序若在已删除 inode 上留下 fd，plain `umount` 会返回 EBUSY。
@@ -627,12 +735,21 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
   （592 能工作只是因为 592 < 593）。现在模板用 `@EFI_SITES@` 占位符，
   `configure-injection.py` 从 `sites.json` 的 max site_id + 1 填充。
   **新增站点后先 `probe-site.py` 确认 entered > 0**，不要相信"SHA 匹配就是生效了"。
-- **种子必须被"原样"跑过一次**：`--sweep-seeds` 在第一个生成程序之前，把
-  `syzgen/seeds/*.syz` 逐个用 `-exact` 编译执行一遍。不加这个开关时，种子**只**
-  作为变异父本存在，而生成器会改写它的调用——一个为特定站点写的种子可能永远
-  跑不到那个站点。2026-12-01 第一轮 40 次 campaign 里 593-597 全部 0 候选，就是
-  这个原因；加 `--sweep-seeds` 后 14 个种子全部执行，`__ext4_link`（594）立刻
-  进入候选池并被注入。
+- **种子必须被"原样"跑过一次，并且它的计划队列不能被丢掉**：`--sweep-seeds` 在
+  第一个生成程序之前，把 `syzgen/seeds/*.syz` 逐个用 `-exact` 编译执行一遍。不加
+  这个开关时，种子**只**作为变异父本存在，而生成器会改写它的调用——一个为特定
+  站点写的种子可能永远跑不到那个站点。2026-12-01 第一轮 40 次 campaign 里
+  593-597 全部 0 候选，就是这个原因；加 `--sweep-seeds` 后 14 个种子全部执行，
+  `__ext4_link`（594）立刻进入候选池并被注入。
+  > 2026-12-01 修正：旧循环每发现一个种子就把 `current` 换成下一个，前 13 个
+  > 种子的 `queue` 直接被丢弃，只有最后一个（shared-contention）能跑变体；
+  > collapse-range 的 98 个候选里 site 596 那一个因此从未被注入。现在每个种子
+  > 发现后**停车**到 `pending_programs`，14 个种子全部发现完后按发现顺序恢复，
+  > 每个种子跑完自己的单点扫描（`cover_target`）再加
+  > `--variants-per-program` 次组合——种子多时这会占掉可观的执行预算，
+  > 但"为某个站点写的种子能测到那个站点"正是这个开关的目的。
+  > `test-scheduler.py` 用 fake guest 固定了"两个种子都拿到 variants、
+  > 生成程序在它们之后才开始"。
 - **`-exact` 失败必须报错，不能 fallback**：生成器在 `-mutate` 失败时会静默换成
   随机程序（对 campaign 是合理的，对种子验收是灾难）。现在向 stderr 打印原因，
   `program.generate_exact()` 遇到 fallback 直接抛异常。
@@ -642,9 +759,9 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
   campaign 连续启动失败两次。
 - **新站点的验收方式**：`tests/probe-site.py --syz <seed> --site <id>` 跑一次，
   看 `entered/eligible/allowed/injected` 四层。2026-12-01 用它对 593-596 逐个确认：
-  全部 `entered ≥ 2`、`allowed ≥ 2`。597（group add）插桩已在
-  `resize.c` 里，但种子卡在 syzkaller 的 `ext4_new_group_input` 解析上
-  （任何非零字段都被拒，全 0 才接受），待后续调通。
+  全部 `entered ≥ 2`、`allowed ≥ 2`。597（group add）插桩已在 `resize.c` 里；
+  它的种子要求 192 MiB 设备/32768 blocks，现在由 `geometry.json` 在
+  `--sweep-seeds` 时自动提供，短测里 discovery 候选已经包含 597。
 - **occurrence 是执行期属性**：同一代码路径在不同执行里 occurrence 可能变化。
   所以 Lane E 的主指标用 `(site_id, context)`，而计划身份仍用四元组。
 - **checker 盲区**：注入一旦让 ext4 进入 `EXT4_ERROR_FS`，`counter_snapshot` 会
@@ -689,16 +806,54 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
   `counter_snapshot`/`invariant_summary` 的结论分开记录；两者一致时才算是
   "两种 oracle 同时确认"（短测里的 link count 就是这种情况）。注入导致的
   `rc≠0` 仍需 triage：可能是 ext4 错误处理缺陷，也可能是该注入点的失败契约不安全。
-- **e2fsck 解析覆盖**：`analysis.py` 原来只匹配 `ref count|should be|corrupt|
-  superblock|bitmap`，3 小时运行里 183 条 finding 有 **66 条 `rc=4` 但
-  `findings=[]`**——漏掉的是 `Unattached inode`（44 条）和
-  `Entry ... has deleted/unused inode`（22 条）。现在补上这两类与
-  `incorrect filetype`，并把每条问题归到一个稳定的类别
-  （`ref_count`/`unattached_inode`/`deleted_inode`/`filetype`/`dirent`/`unclean`）。
+- **e2fsck 解析覆盖**：`analysis.py` 现在按"问题记录"解析，而不是按正则找单行。
+  e2fsck 的一个问题是一行或多行正文加一个 prompt（`Fix? no` / `Clear? no` /
+  `Connect to ...? no` / `IGNORED.`），有的问题把 prompt 写在同一行
+  （`Inode 23 ref count ... Fix? no`），有的动作行（`Marking / to be rebuilt.`）
+  属于上一条问题。旧实现把任何以 `? no` 结尾的行都当成 prompt，于是
+  `Entry ... Clear? no`、`Inode ... Fix? no` 这类**问题行本身**被丢掉；
+  只匹配 `ref count|should be|corrupt|superblock|bitmap` 又漏掉
+  `Unattached inode`（44 条）和 `Entry ... has deleted/unused inode`（22 条）
+  之外的新格式。现在的类别来自全部历史输出的盘点（2026-12-01 的 2,446 个非零
+  round，3,223 条 problem record，**0 条未分类**）：
+
+  | 类别 | 来源 |
+  |---|---|
+  | `ref_count` | `Inode N ref count is N, should be N` |
+  | `unattached_inode` | `Unattached inode N` |
+  | `deleted_inode` | `Entry ... has deleted/unused inode N` |
+  | `filetype` | `Entry ... has an incorrect filetype` |
+  | `block_bitmap` / `inode_bitmap` | `Block/Inode bitmap differences: ...` |
+  | `bitmap_checksum` | `Block bitmap differences: Group N block bitmap does not match checksum` |
+  | `free_blocks` | `Free blocks count wrong ...` |
+  | `extent_checksum` | `Inode N extent block passes checks, but checksum does not match extent` |
+  | `i_blocks` | `Inode N, i_blocks is N, should be N` |
+  | `dtime` | `Deleted inode N has zero dtime` |
+  | `dotdot` | `'..' in ... is ..., should be ...` |
+  | `dir_link` | `Entry ... is a link to directory ...` |
+  | `duplicate_entry` / `nonunique_name` | `Duplicate entry ...` / `has a non-unique filename` |
+  | `dirent` | 其余 `Entry ...` 目录项问题 |
+  | `corrupt` / `unclean` | 保留的兜底类别 |
+
+  未识别的记录会以 `unclassified` 进入签名并保留原文，不会再落进空签名桶。
+  `tests/test-analysis.py` 会重新解析 `results/` 下的全部历史输出，新增一种
+  e2fsck 消息而没加类别时测试直接失败。
 - **缺陷签名读两条通道**：checker 的 model 既可能出现在 dmesg
   （`model=... source=...`），也可能只出现在 `invariant_summary` 的计数器名里
   （快照扫描报 `snapshot violations=N` 时不带 model 名）。只读 dmesg 会让
   "checker 单独发现的缺陷"丢掉 model 归因。
+  > 2026-12-01 修正三处：`source=` 现在是可选字段（`delalloc_global_reservation`
+  > 打印 `model=... ino=... expected=... actual=...`，旧正则要求两个字段，把这个
+  > model 丢掉了）；计数器映射从 9 条手写正则改成"内核有哪个
+  > `model_<name>_violations` 就保留哪个"的通用映射，只用手写别名把
+  > `inode_bitmap|block_bitmap → bitmap`、`xattr_* → xattr` 等合并成原来的家族；
+  > dmesg 里的 model 名也走同一张别名表（此前同一轮会同时出现 `xattr` 和
+  > `xattr_block_refs`，把同一个缺陷算成两个签名）。
+  > 修正前 `delalloc_global_reservation` 在 2026-12-01 3 小时 campaign 里有
+  > **402 次违反、分布在 201 个 round**，全部落进空签名；短测里 site 592 的
+  > bitmap 差异现在能正确带上 `models: ["delalloc_global_reservation"]` 与
+  > `e2fsck: ["block_bitmap", "free_blocks", "bitmap_checksum"]`，而 xattr 缺陷
+  > 的 model 集合从 `["xattr", "xattr_block_refs"]` 收敛为 `["xattr"]`。
 - **一个 program 的计划空间远大于变体预算**：单点计划现在保证全部跑完
   （`cover_target`），但组合计划仍是超预算的——21 个候选点的 program 有 223 个
   二元组合没试过。`report.json` 把剩余计划拆成 `untried_modelled`（含 modelled

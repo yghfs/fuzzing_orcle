@@ -1,0 +1,45 @@
+{
+ "schema": 1,
+ "notes": [
+  "Per-seed execution requirements for --sweep-seeds. A seed's literals are written against one filesystem geometry, so running it on the campaign default can miss the site it was written for without producing any error.",
+  "image_size is MiB; fs_blocks is the block count passed to mke2fs (0 = whole device); features overrides the campaign mke2fs feature string; prefill is the number of 4 MiB appends guest-round.sh performs before the workload (0 = none).",
+  "Only seeds that differ from the campaign default need an entry. The values are the ones verified with tests/probe-site.py and the seed comments.",
+  "Changing an entry changes the base image sha256 for that seed, so a campaign that uses it must not be compared with one that does not."
+ ],
+ "seeds": {
+  "acl-mode": {
+   "image_size": 32,
+   "prefill": 100,
+   "sites": [],
+   "reason": "R-ACL-MODE needs a full filesystem and the acla/aclb shared ACL block; tests/acl-prep runs before the prefill."
+  },
+  "ea-inode-ref": {
+   "features": "^orphan_file,ea_inode",
+   "sites": [],
+   "reason": "External EA inodes require the ea_inode feature; the model is a violation counter with no single exit site."
+  },
+  "large-xattr": {
+   "features": "^orphan_file,ea_inode",
+   "sites": [
+    567
+   ],
+   "reason": "xattr block refs / EA inode ownership need an image formatted with ea_inode."
+  },
+  "group-extend": {
+   "image_size": 128,
+   "fs_blocks": 24576,
+   "sites": [
+    593
+   ],
+   "reason": "EXT4_IOC_GROUP_EXTEND can only grow into device blocks the filesystem does not own; 128 MiB device, 96 MiB filesystem, new total 0x7000 blocks."
+  },
+  "group-add": {
+   "image_size": 192,
+   "fs_blocks": 32768,
+   "sites": [
+    597
+   ],
+   "reason": "verify_group_input() needs the last group exactly full; one 32768-block group on a 49152-block device leaves one spare group for blocks 0x8011/0x8012/0x8013."
+  }
+ }
+}

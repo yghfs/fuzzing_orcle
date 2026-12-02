@@ -59,9 +59,9 @@ format_one() {
   sync
   sha256sum "$1" | cut -d' ' -f1
 }
-first=$(format_one /tmp/fm/base.ext4)
-second=$(format_one /tmp/fm/base-verify.ext4)
-rm -f /tmp/fm/base-verify.ext4
+first=$(format_one /tmp/fm/{base_name}.ext4)
+second=$(format_one /tmp/fm/{base_name}-verify.ext4)
+rm -f /tmp/fm/{base_name}-verify.ext4
 if [ "$first" != "$second" ]; then
   echo "mke2fs is not reproducible: $first != $second" >&2
   exit 3
@@ -160,13 +160,19 @@ class Guest:
         return result.stdout
 
     def make_base_image(self, uuid, hash_seed, features=None, size_mb=None,
-                        fs_blocks=None):
-        """Create the one pristine image every variant is a byte copy of.
+                        fs_blocks=None, name='base'):
+        """Create one pristine image every variant is a byte copy of.
 
         ``features`` selects an mke2fs feature set from ``FEATURE_SETS``. The
         default is the campaign image; any other value changes the digest, so
         the reason is written to base-image.txt and a caller can tell the two
         apart later without re-running mke2fs.
+
+        ``name`` names the guest-side file and the provenance record. The
+        default ``base`` keeps ``base.ext4``/``base-image.txt`` exactly as
+        before; a per-seed geometry gets ``base-<size>-<blocks>.ext4`` and
+        ``base-<size>-<blocks>-image.txt`` so two geometries in one campaign
+        cannot overwrite each other's evidence.
 
         ``size_mb`` exists because two bugs need an image that is not 64 MiB.
         EXT4_IOC_GROUP_EXTEND can only grow the last group, and a 64 MiB image
@@ -181,6 +187,7 @@ class Guest:
         script = (BASE_IMAGE.replace('{uuid}', uuid)
                   .replace('{hash_seed}', hash_seed)
                   .replace('{features}', features)
+                  .replace('{base_name}', name)
                   .replace('{size_mb}', str(size_mb))
                   .replace('{fs_blocks}', str(fs_blocks) if fs_blocks else ''))
         result = self.ssh(script, check=True, timeout=600)
@@ -190,8 +197,8 @@ class Guest:
             raise RuntimeError(f'unexpected base image digest: {result.stdout!r}')
         if fields.get('verify_sha256') != digest:
             raise RuntimeError(f'base image is not reproducible: {result.stdout!r}')
-        (self.run.parent / 'base-image.txt').write_text(
-            f'path={GUEST_ROOT}/base.ext4\nsha256={digest}\n'
+        (self.run.parent / f'{name}-image.txt').write_text(
+            f'name={name}\npath={GUEST_ROOT}/{name}.ext4\nsha256={digest}\n'
             f'verify_sha256={fields["verify_sha256"]}\n'
             f'uuid={uuid}\nhash_seed={hash_seed}\nfeatures={features}\n'
             f'size_mb={size_mb}\nfs_blocks={fs_blocks or "whole-device"}\n')

@@ -170,6 +170,85 @@ def test_combo_fanout_bounds_pairs_not_sweep(tmp):
     assert all(fuzz.pair_key(point) != (100, 7) for plan in prog.queue for point in plan)
 
 
+def test_sweep_last_variant_does_not_seed_stagnation(tmp):
+    """The sweep's final execution must not pre-load the combination clock.
+
+    Before 2026-12-01 the code reset ``stagnant`` at ``variants ==
+    cover_target`` and then immediately incremented it for that same sweep
+    execution. With ``--switch-after 2`` and ``--variants-per-program 2`` the
+    second combination was denied: the loop saw stagnant=2 at 4/5 variants and
+    exited "stagnant" although the budget still had one slot. The 3-hour log
+    showed 51 programs exiting at N-1/N variants because of it.
+    """
+    campaign = make_campaign(tmp)
+    campaign.args.variants_per_program = 2
+    prog = fuzz.Program(ident='p', folder=tmp, meta={}, cover_target=3)
+    prog.queue.append((pair(10),))
+
+    # Last sweep execution: reset after recording it, no stagnation.
+    prog.variants = 3
+    prog.stagnant = 5
+    prog.stagnant_roots = 5
+    campaign.note_variant_result(prog, novel=False, new_roots=0)
+    assert prog.stagnant == 0 and prog.stagnant_roots == 0
+
+    # First combination: one quiet variant.
+    prog.variants = 4
+    campaign.note_variant_result(prog, novel=False, new_roots=0)
+    assert prog.stagnant == 1
+    assert prog.stop_reason(campaign.args, 2) is None, \
+        'second combination must still be allowed at 4/5 variants'
+
+    # Second combination: the budget is reached; that, not stagnation, ends it.
+    prog.variants = 5
+    campaign.note_variant_result(prog, novel=False, new_roots=0)
+    assert prog.stop_reason(campaign.args, 2) == 'budget'
+
+
+def test_switch_after_equal_to_combo_budget_never_fires(tmp):
+    """With switch_after == variants_per_program, a quiet combo phase ends on budget.
+
+    This is the property the [sched] warning states. The 2026-12-01 log
+    contradicted it (51 stagnant exits) because the sweep's last execution was
+    counted, which is what note_variant_result now prevents.
+    """
+    campaign = make_campaign(tmp)
+    campaign.args.variants_per_program = 3
+    prog = fuzz.Program(ident='p', folder=tmp, meta={}, cover_target=4)
+    prog.queue.append((pair(10),))
+
+    # Sweep execution number 4 resets the clocks.
+    prog.variants = 4
+    campaign.note_variant_result(prog, novel=False, new_roots=0)
+    assert prog.stagnant == 0
+    for variants in range(5, 8):
+        prog.variants = variants
+        campaign.note_variant_result(prog, novel=False, new_roots=0)
+        reason = prog.stop_reason(campaign.args, 3)
+        if variants < 7:
+            assert reason is None, (variants, reason)
+        else:
+            assert reason == 'budget', (variants, reason)
+
+
+def test_defect_summary_ignores_injected_provenance(tmp):
+    """A defect's identity is what e2fsck/checker saw, not how it was found.
+
+    Grouping on the raw signature JSON made the empty-signature bucket two
+    defects on 2026-12-01 because one finding came from an empty-plan run.
+    """
+    campaign = make_campaign(tmp)
+    signature = dict(sources=['src'], models=['delalloc_global_reservation'],
+                     e2fsck=['block_bitmap'], injected=True)
+    signatures = [dict(signature), dict(signature, injected=False)]
+    campaign.findings = [dict(run=index + 1, program='p', signature=item)
+                         for index, item in enumerate(signatures)]
+    defects = campaign.defect_summary()
+    assert len(defects) == 1, defects
+    assert defects[0]['count'] == 2, defects
+    assert defects[0]['models'] == ['delalloc_global_reservation'], defects
+
+
 def main():
     import tempfile
     tests = [value for name, value in sorted(globals().items()) if name.startswith('test_')]

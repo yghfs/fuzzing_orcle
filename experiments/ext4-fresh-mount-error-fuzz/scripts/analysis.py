@@ -45,21 +45,54 @@ def load_json(path, default=None):
         return {} if default is None else default
 
 
-E2FSCK_FINDING = re.compile(
-    r'(Inode \d+ ref count|should be|corrupt|superblock|not cleanly unmounted|'
-    r'bitmap|Unattached inode|deleted/unused inode|incorrect filetype)', re.I)
-
 # e2fsck's problem lines, grouped by what they say about the on-disk state.
 # The classes are the report's deduplication key: one class plus the injected
 # exit is one defect, however many executions reproduced it.
+#
+# This table is derived from every non-zero e2fsck run recorded under
+# results/ (2,446 rounds on 2026-12-01), not from a guess about what e2fsck
+# might print. The test suite re-parses those files and fails if any problem
+# record has no class, so a new e2fsck message cannot silently collapse back
+# into the empty-signature bucket. A line may match more than one class (an
+# Entry line is both a dirent problem and, say, a filetype problem); all
+# matches are kept, as the original parser did.
 E2FSCK_CLASSES = (
     ('ref_count', re.compile(r'Inode \d+ ref count', re.I)),
     ('unattached_inode', re.compile(r'Unattached inode', re.I)),
     ('deleted_inode', re.compile(r'deleted/unused inode', re.I)),
     ('filetype', re.compile(r'incorrect filetype', re.I)),
+    ('block_bitmap', re.compile(r'Block bitmap differences', re.I)),
+    ('inode_bitmap', re.compile(r'Inode bitmap differences', re.I)),
+    ('bitmap_checksum', re.compile(r'block bitmap does not match checksum', re.I)),
+    ('free_blocks', re.compile(r'Free blocks count wrong', re.I)),
+    ('extent_checksum', re.compile(
+        r'extent block passes checks, but checksum does not match extent', re.I)),
+    ('i_blocks', re.compile(r'\bi_blocks is \d+, should be \d+', re.I)),
+    ('dtime', re.compile(r'Deleted inode \d+ has zero dtime', re.I)),
+    ('dotdot', re.compile(r"'\.\.' in .* is .*, should be", re.I)),
+    ('dir_link', re.compile(r'is a link to directory', re.I)),
+    ('duplicate_entry', re.compile(r'Duplicate entry', re.I)),
+    ('nonunique_name', re.compile(r'has a non-unique filename', re.I)),
+    ('corrupt', re.compile(r'corrupt|superblock', re.I)),
     ('dirent', re.compile(r'^Entry ', re.I)),
     ('unclean', re.compile(r'not cleanly unmounted', re.I)),
 )
+
+# e2fsck's interactive questions. `-n` answers no, so the prompt itself is
+# never a finding. A problem may share its line with the prompt
+# ("Inode 23 ref count ... Fix? no"), which is why the pure-prompt test is
+# separate from "the line ended with a prompt".
+E2FSCK_PURE_PROMPT = re.compile(
+    r'^(?:Fix|Clear|Abort|Ignore)\?\s*(?:yes|no)$|'
+    r'^(?:Connect to|Rename to)\b.*\?\s*(?:yes|no)$|^IGNORED\.$', re.I)
+E2FSCK_INLINE_PROMPT = re.compile(r'\?\s*(?:yes|no)\s*$', re.I)
+E2FSCK_BOILERPLATE = ('e2fsck ', 'Pass ', '/tmp/', 'e2fsck_rc=')
+
+# Kept as a union of the class patterns for callers that only need the old
+# boolean "does this line describe a problem?" question. It is not used by
+# e2fsck_evidence, which needs the class table and the record boundaries.
+E2FSCK_FINDING = re.compile('|'.join(f'(?:{pattern.pattern})'
+                                     for _, pattern in E2FSCK_CLASSES), re.I)
 
 
 def defect_classes(lines):
@@ -72,19 +105,73 @@ def defect_classes(lines):
     return found
 
 
+def e2fsck_problem_records(text):
+    """Split e2fsck output into problem records.
+
+    e2fsck writes one problem as one or more lines followed by a prompt
+    ("Fix? no", "Clear? no", "Connect to ...? no", "IGNORED."). Some problems
+    carry the prompt on the same line ("Inode 23 ref count ... Fix? no"), and
+    some action lines ("Marking / to be rebuilt.") belong to a problem but
+    have no prompt of their own. Records are therefore accumulated until a
+    blank line, a pass header, the file summary, or a pure prompt.
+
+    The distinction that matters is between a *problem* line and a *prompt*
+    line: treating every line ending in "? no" as a prompt dropped all of
+    "Entry ... Clear? no" and "Inode ... Fix? no", which is why the earlier
+    parser reported rc=4 with an empty finding list for those rounds.
+    """
+    records, pending = [], []
+
+    def flush():
+        if pending:
+            records.append(' '.join(pending))
+            pending.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(E2FSCK_BOILERPLATE):
+            flush()
+            continue
+        if E2FSCK_PURE_PROMPT.match(line):
+            flush()
+            continue
+        pending.append(line)
+        if E2FSCK_INLINE_PROMPT.search(line):
+            flush()
+    flush()
+    return records
+
+
 def e2fsck_evidence(round_dir):
     text = read_text(Path(round_dir) / 'e2fsck.txt')
     match = re.search(r'e2fsck_rc=(\d+)', text)
     rc = int(match.group(1)) if match else None
     clean = rc == 0 and 'not cleanly unmounted' not in text
-    # `Unattached inode` and `Entry ... has deleted/unused inode` are the two
-    # most common results of a torn namespace update; a parser that only knows
-    # "ref count"/"corrupt"/"bitmap" reports rc=4 with an empty finding list,
-    # which reads as "e2fsck disagrees but says nothing".
-    findings = [line.strip() for line in text.splitlines()
-                if E2FSCK_FINDING.search(line)]
-    return dict(rc=rc, clean=clean, findings=findings[:20],
-                classes=defect_classes(findings))
+    problems = []
+    for record in e2fsck_problem_records(text):
+        classes = defect_classes([record])
+        if not classes:
+            # An unrecognized problem must not disappear into an empty
+            # signature. Keep it as an explicit class and preserve the text so
+            # the next analysis can add a real pattern instead of guessing.
+            classes = ['unclassified']
+        problems.append(dict(text=record, classes=classes))
+    classes = []
+    for problem in problems:
+        for name in problem['classes']:
+            if name not in classes:
+                classes.append(name)
+    if rc not in (0, None) and not problems:
+        # e2fsck failed but printed nothing this parser recognises. Keep the
+        # failure visible as its own signature instead of returning rc=4 with
+        # an empty class list, which would merge every such round into one
+        # anonymous defect. No recorded round on 2026-12-01 hits this path.
+        problems.append(dict(text=f'e2fsck_rc={rc} with no parsed problem',
+                             classes=['unclassified']))
+        classes.append('unclassified')
+    return dict(rc=rc, clean=clean,
+                findings=[problem['text'] for problem in problems[:20]],
+                classes=classes, problems=problems[:20])
 
 
 # The checker reports a defect through two channels that do not always carry
@@ -95,26 +182,68 @@ def e2fsck_evidence(round_dir):
 # ``snapshot violations=N`` without a model name -- so reading dmesg alone
 # silently drops the attribution for exactly the defects the checker found on
 # its own.
-COUNTER_MODELS = {
-    'directory_link_count': re.compile(r'^model_directory_link_count_violations$'),
-    'mkdir_atomicity': re.compile(r'^model_mkdir_atomicity_violations$'),
-    'rename': re.compile(r'^model_rename_.*_violations$'),
-    'xattr': re.compile(r'^model_xattr_.*_violations$'),
-    'orphan': re.compile(r'^model_orphan_.*_violations$'),
-    'inline_data': re.compile(r'^model_inline_data_violations$'),
-    'ea_references': re.compile(r'^model_ea_.*_violations$'),
-    'bitmap': re.compile(r'^model_(inode|block)_bitmap_violations$'),
-    'extent_blocks': re.compile(r'^model_extent_blocks_violations$'),
+#
+# The counter channel is the authoritative one for *which* models objected:
+# the kernel's counter dump is generated from its model enum, so any
+# ``model_<name>_violations`` counter that grew names a model. The alias table
+# below only decides which names share a signature family (``bitmap``,
+# ``xattr``, ``ea_references``, ``orphan``); a name with no alias keeps its own
+# identity. It is deliberately not a closed list -- a model added to
+# counter_models.c must not silently disappear from every signature, which is
+# exactly what happened to ``delalloc_global_reservation`` (402 violations in
+# 201 rounds of the 2026-12-01 campaign) under the previous hand-written
+# regex table.
+COUNTER_MODEL_ALIASES = {
+    'inode_bitmap': 'bitmap',
+    'block_bitmap': 'bitmap',
+    'xattr_block_refs': 'xattr',
+    'xattr_update_atomicity': 'xattr',
+    'ea_references': 'ea_references',
+    'ea_inode_references': 'ea_references',
+    'orphan_file_entries': 'orphan',
+    'inline_data': 'inline_data',
 }
+COUNTER_MODEL_PREFIXES = (
+    ('rename_', 'rename'),
+    ('xattr_', 'xattr'),
+    ('orphan_', 'orphan'),
+    ('ea_', 'ea_references'),
+)
+COUNTER_MODEL_KEY = re.compile(r'^model_(.+)_violations$')
+
+
+def model_family(name):
+    """The signature family for one checker model name.
+
+    Used for both channels: dmesg prints the raw kernel name
+    (``xattr_block_refs``) while the counter dump is read through
+    ``model_<name>_violations``. Without this, one defect could carry both
+    ``xattr_block_refs`` and ``xattr`` in its model set depending on which
+    channel happened to speak, and would then be counted as two signatures.
+    """
+    if name in COUNTER_MODEL_ALIASES:
+        return COUNTER_MODEL_ALIASES[name]
+    for prefix, family in COUNTER_MODEL_PREFIXES:
+        if name.startswith(prefix):
+            return family
+    return name
+
+
+def counter_model_name(key):
+    """The signature family for one ``model_*_violations`` counter key."""
+    match = COUNTER_MODEL_KEY.match(key)
+    if not match:
+        return None
+    return model_family(match.group(1))
 
 
 def counter_models(invariant):
     """Model names behind the counters that grew in this round."""
     names = []
-    for key in (invariant or {}):
-        for name, pattern in COUNTER_MODELS.items():
-            if pattern.match(key) and name not in names:
-                names.append(name)
+    for key in (invariant or ()):
+        name = counter_model_name(key)
+        if name and name not in names:
+            names.append(name)
     return names
 
 
@@ -134,12 +263,17 @@ def checker_models(round_dir, invariant=None):
     for line in current:
         if line in previous:
             continue
-        match = re.search(r'EXT4 invariant violation: model=(\w+) source=(\w+)', line)
+        # ``source=`` is optional: delalloc_global_reservation prints
+        # ``model=... ino=... expected=... actual=...`` without a source,
+        # and the old regex required both fields, dropping the model name.
+        match = re.search(r'EXT4 invariant violation: model=(\w+)(?: source=(\w+))?',
+                          line)
         if not match:
             continue
-        if match.group(1) not in found:
-            found.append(match.group(1))
-        if match.group(2) not in sources:
+        name = model_family(match.group(1))
+        if name not in found:
+            found.append(name)
+        if match.group(2) and match.group(2) not in sources:
             sources.append(match.group(2))
     return dict(models=found, sources=sources, counters=counter_models(invariant))
 
@@ -307,6 +441,64 @@ def sequence_digest(items):
     return hashlib.sha256(json.dumps(items, separators=(',', ':')).encode()).hexdigest()
 
 
+# A successful resize changes the filesystem's geometry inside the trace
+# interval. The checker's snapshot trajectory then cannot pair the two sides,
+# so it reports the same consequence blockers as a torn update
+# (trajectory_snapshot_discontinuity + single_writer_unverified_episode) even
+# though the before/after snapshots are stable and e2fsck is clean. Those
+# blockers describe the operation, not a defect: the resize seeds for sites
+# 593/597 produce exactly this pattern on their discovery round. They are
+# excused only when the classification contains no persistent or
+# operation-exit mismatch -- a real torn update still marks the round
+# unusable.
+RESIZE_CALLS = frozenset((
+    'ioctl$EXT4_IOC_GROUP_ADD',
+    'ioctl$EXT4_IOC_GROUP_EXTEND',
+    'ioctl$EXT4_IOC_RESIZE_FS',
+))
+RESIZE_CONSEQUENCE_BLOCKERS = frozenset((
+    'target:trajectory_snapshot_discontinuity',
+    'target:single_writer_unverified_episode',
+))
+
+
+def resize_program(metadata):
+    """Does this program contain a filesystem-geometry change?"""
+    return any(call.get('name') in RESIZE_CALLS
+               for call in (metadata.get('calls') or ()))
+
+
+def resize_blocker_excusal(report, metadata, finding):
+    """Consequence blockers explained by a resize rather than by a defect.
+
+    Returns the blockers to excuse, or an empty list. Three conditions keep
+    this from hiding a real defect:
+
+    * the program contains a geometry-changing ioctl;
+    * the only blockers are the two snapshot-pairing consequences;
+    * the round produced no finding and the classifier saw no persistent or
+      operation-exit mismatch.
+
+    A round with a finding is never excused. That matters because the campaign
+    ledger only charges a root cause for a complete round: excusing a
+    defect-bearing round would silently drop it from ``root_causes``, while
+    leaving it incomplete keeps the pre-existing behaviour (the finding is
+    recorded in ``findings``, the ledger does not charge it).
+    """
+    if finding:
+        return []
+    if not resize_program(metadata):
+        return []
+    blockers = set(report.get('checker_blockers') or ())
+    if not blockers or not blockers <= RESIZE_CONSEQUENCE_BLOCKERS:
+        return []
+    classes = report.get('checker_classifications') or {}
+    if any(classes.get(name, 0) for name in
+           ('persistent_mismatch', 'operation_exit_mismatch')):
+        return []
+    return sorted(blockers)
+
+
 def mismatches(sample):
     try:
         return efi_feedback.snapshot_mismatches(sample)
@@ -379,6 +571,18 @@ def analyze(round_dir, metadata, policies, plan, run):
     models = sorted(set(checker['models']) | set(checker['counters']))
     signature = dict(e2fsck=sorted(e2fsck['classes']), models=models,
                      sources=sorted(checker['sources']), injected=bool(injected))
+    # A resize changes the filesystem geometry inside the interval, so the
+    # snapshot trajectory cannot pair its two sides. That is a property of the
+    # operation, not a harness failure; excuse only the two consequence
+    # blockers and only when the classifier saw no persistent or
+    # operation-exit mismatch. The raw blockers stay in checker_blockers and
+    # the excused ones are listed separately.
+    resize_excused = resize_blocker_excusal(report, metadata, finding)
+    if resize_excused:
+        excused_issues = {f'checker:{blocker}' for blocker in resize_excused}
+        issues = [issue for issue in issues if issue not in excused_issues]
+        report['checker_excused_blockers'] = sorted(
+            set(report.get('checker_excused_blockers') or ()) | set(resize_excused))
     report.update(
         state_policy='fresh_pristine_image_per_execution',
         mount_dirty_before=False,
@@ -390,6 +594,7 @@ def analyze(round_dir, metadata, policies, plan, run):
         offline_finding=offline_evidence,
         round_finding=finding,
         checker_attribution=attribution,
+        checker_resize_excusal=resize_excused,
         injected_faults=injected,
         issues=issues,
         complete=not issues,
