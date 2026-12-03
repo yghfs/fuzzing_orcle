@@ -43,14 +43,6 @@ MODELS = {
         bump='ext4_checker_count_check(inode, EXT4_CHECKER_MODEL_ORPHAN_FILE',
         precondition='image must carry the orphan_file feature, and an orphan must exist',
         fix='format with --features orphan (verified: 0 -> 128 checks)'),
-    'inline_data': dict(
-        kind='probe', counter='s_checker_model_checks[EXT4_CHECKER_MODEL_INLINE_DATA]',
-        bump='ext4_checker_count_check(inode, EXT4_CHECKER_MODEL_INLINE_DATA',
-        precondition='an inline inode must take the conversion-error path '
-                     '(inline.c:678)',
-        fix='GAP: ext4_convert_inline_data_to_extent (inline.c:575-700) has no '
-            'ext4_efi site, so the probe can never be reached by injection',
-        gap=True),
     'inline_dir_conversion': dict(
         kind='probe', counter='s_checker_inline_dir_checks', bump='s_checker_inline_dir_checks++',
         precondition='an inline directory must grow past inline_size and the '
@@ -83,11 +75,6 @@ MODELS = {
         bump='ext4_checker_xattr_block_release_error',
         precondition='a failed xattr-block release must leave h_refcount un-decremented',
         fix='nothing to fix: zero is the healthy value'),
-    'ea_inode_references': dict(
-        kind='violation', counter='s_checker_model_checks[EXT4_CHECKER_MODEL_EA_INODE_REFS]',
-        bump='EXT4_CHECKER_MODEL_EA_INODE_REFS',
-        precondition='an ea_inode reference must be lost',
-        fix='nothing to fix: zero is the healthy value'),
     'xattr_update_atomicity': dict(
         kind='violation', counter='s_checker_xattr_atomicity_checks',
         bump='s_checker_xattr_atomicity_checks++',
@@ -113,7 +100,7 @@ def observed_max(run):
 def verify_bumps(kernel):
     """Check each declared bump expression still exists in fs/ext4.
 
-    Not counter_models.c alone: `inline_data` is bumped from inline.c and
+    Not counter_models.c alone: `ea_references` is bumped from xattr.c and
     `orphan_file_entries` from counter_models.c, so the whole directory has to
     be searched or the check produces false staleness.
     """

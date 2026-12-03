@@ -457,7 +457,7 @@
  
  /*
   * with DOUBLE_CHECK defined mballoc creates persistent in-core
-@@ -4064,7 +4064,7 @@
+@@ -4061,7 +4061,7 @@
  				    struct inode *dir,
  				    struct ext4_dir_entry_2 *de_del,
  				    struct buffer_head *bh,
@@ -466,7 +466,7 @@
  extern bool empty_inline_dir(struct inode *dir, int *has_inline_data);
  extern struct buffer_head *ext4_get_first_inline_block(struct inode *inode,
  					struct ext4_dir_entry_2 **parent_de,
-@@ -4318,7 +4318,7 @@
+@@ -4315,7 +4315,7 @@
  	 * have to read the block because we may read the old data
  	 * successfully.
  	 */
@@ -1366,7 +1366,22 @@
  {
  	int ret, size, no_expand;
  	struct ext4_inode_info *ei = EXT4_I(inode);
-@@ -644,16 +644,17 @@
+@@ -540,7 +540,6 @@
+ 	return ret >= 0 ? 0 : ret;
+ }
+ 
+-
+ static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
+ 					      struct inode *inode)
+ {
+@@ -598,22 +597,24 @@
+ 		if (ret < 0)
+ 			goto out;
+ 	}
++
+ 	ret = ext4_destroy_inline_data_nolock(handle, inode);
+ 	if (ret)
+ 		goto out;
  
  	if (ext4_should_dioread_nolock(inode)) {
  		ret = ext4_block_write_begin(handle, folio, from, to,
@@ -1386,7 +1401,7 @@
  	if (ret) {
  		folio_unlock(folio);
  		folio_put(folio);
-@@ -903,7 +904,7 @@
+@@ -859,7 +860,7 @@
  	}
  
  	ret = ext4_block_write_begin(NULL, folio, 0, inline_size,
@@ -1395,7 +1410,7 @@
  	if (ret) {
  		up_read(&EXT4_I(inode)->xattr_sem);
  		folio_unlock(folio);
-@@ -1210,8 +1211,7 @@
+@@ -1166,8 +1167,7 @@
  	if (err)
  		return err;
  	set_buffer_verified(dir_block);
@@ -1405,7 +1420,7 @@
  }
  
  static int ext4_convert_inline_data_nolock(handle_t *handle,
-@@ -1225,7 +1225,7 @@
+@@ -1181,7 +1181,7 @@
  	int inline_size;
  
  	inline_size = ext4_get_inline_size(inode);
@@ -1414,7 +1429,7 @@
  	if (!buf) {
  		error = -ENOMEM;
  		goto out;
-@@ -1406,7 +1406,7 @@
+@@ -1362,7 +1362,7 @@
  	}
  
  	inline_size = ext4_get_inline_size(inode);
@@ -1423,7 +1438,7 @@
  	if (!dir_buf) {
  		ret = -ENOMEM;
  		up_read(&EXT4_I(inode)->xattr_sem);
-@@ -1525,7 +1525,7 @@
+@@ -1481,7 +1481,7 @@
  	}
  
  	inline_size = ext4_get_inline_size(inode);
@@ -1432,7 +1447,7 @@
  	if (!dir_buf) {
  		ret = -ENOMEM;
  		up_read(&EXT4_I(inode)->xattr_sem);
-@@ -1641,7 +1641,7 @@
+@@ -1597,7 +1597,7 @@
  
  	ret = -ENOMEM;
  	inline_size = ext4_get_inline_size(inode);
@@ -1441,7 +1456,7 @@
  	if (!link)
  		goto out;
  
-@@ -1822,9 +1822,8 @@
+@@ -1778,9 +1778,8 @@
  	ext4_show_inline_dir(dir, iloc.bh, inline_start, inline_size);
  out:
  	ext4_write_unlock_xattr(dir, &no_expand);
@@ -1452,7 +1467,7 @@
  	brelse(iloc.bh);
  	if (err != -ENOENT)
  		ext4_std_error(dir->i_sb, err);
-@@ -2023,7 +2022,7 @@
+@@ -1979,7 +1978,7 @@
  			BUG_ON(is.s.not_found);
  
  			value_len = le32_to_cpu(is.s.here->e_value_size);
@@ -2171,15 +2186,6 @@
  	if (sbi->s_locality_groups == NULL) {
  		ret = -ENOMEM;
  		goto out;
-@@ -4229,7 +4223,7 @@
- 	err = ext4_handle_dirty_metadata(handle, NULL, bitmap_bh);
- 	if (err)
- 		goto out_err;
--	err = EXT4_ES_CALL(592, ext4_handle_dirty_metadata(handle, NULL, gdp_bh));
-+	err = ({ __auto_type __efi_a0 = (handle); __auto_type __efi_a1 = (NULL); __auto_type __efi_a2 = (gdp_bh); EXT4_EFI_CALL(592, true, -EIO, (void)0, ext4_handle_dirty_metadata(__efi_a0, __efi_a1, __efi_a2)); });
- 	if (err)
- 		goto out_err;
- 
 @@ -4237,6 +4231,7 @@
  		sync_dirty_buffer(bitmap_bh);
  		sync_dirty_buffer(gdp_bh);

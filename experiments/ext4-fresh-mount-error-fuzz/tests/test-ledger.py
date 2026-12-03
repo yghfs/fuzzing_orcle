@@ -238,7 +238,7 @@ def test_defect_summary_ignores_injected_provenance(tmp):
     defects on 2026-12-01 because one finding came from an empty-plan run.
     """
     campaign = make_campaign(tmp)
-    signature = dict(sources=['src'], models=['delalloc_global_reservation'],
+    signature = dict(sources=['src'], models=['directory_link_count'],
                      e2fsck=['block_bitmap'], injected=True)
     signatures = [dict(signature), dict(signature, injected=False)]
     campaign.findings = [dict(run=index + 1, program='p', signature=item)
@@ -246,7 +246,7 @@ def test_defect_summary_ignores_injected_provenance(tmp):
     defects = campaign.defect_summary()
     assert len(defects) == 1, defects
     assert defects[0]['count'] == 2, defects
-    assert defects[0]['models'] == ['delalloc_global_reservation'], defects
+    assert defects[0]['models'] == ['directory_link_count'], defects
 
 
 def test_confirmation_excludes_precondition_failures(tmp):

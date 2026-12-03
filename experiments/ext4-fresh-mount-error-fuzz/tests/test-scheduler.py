@@ -146,10 +146,7 @@ def test_seed_geometry_is_read_from_the_manifest(tmp):
                                   spec['features'] or '^orphan_file')
             for spec in campaign.seed_geometry.values()}
     assert len(keys) >= 4, keys
-    # ea-inode-ref and large-xattr share one image: same size, blocks, features.
-    a = campaign.seed_geometry['ea-inode-ref']
-    b = campaign.seed_geometry['large-xattr']
-    assert a['features'] == b['features'] == '^orphan_file,ea_inode'
+    assert campaign.seed_geometry['large-xattr']['features'] == '^orphan_file,ea_inode'
 
 
 def test_feature_overrides_merge_with_campaign_features(tmp):

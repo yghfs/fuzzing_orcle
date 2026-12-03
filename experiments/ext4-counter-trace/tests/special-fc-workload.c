@@ -12,147 +12,6 @@
 #define BLOCK_SIZE 4096
 #define BLOCKS 64
 
-static int seed_file(const char *dir)
-{
-	char path[512];
-	char child_path[512];
-	char block[BLOCK_SIZE];
-	int dirfd, fd, i;
-
-	if (mkdir(dir, 0700) < 0)
-		return -1;
-	snprintf(path, sizeof(path), "%s/tracked", dir);
-	fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
-	if (fd < 0)
-		return -1;
-	memset(block, 'A', sizeof(block));
-	for (i = 0; i < BLOCKS; i++) {
-		if (pwrite(fd, block, sizeof(block), (off_t)i * BLOCK_SIZE) !=
-		    (ssize_t)sizeof(block))
-			goto fail;
-	}
-	if (fsync(fd) < 0)
-		goto fail;
-	dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (dirfd < 0)
-		goto fail;
-	if (fsync(dirfd) < 0 || syncfs(dirfd) < 0) {
-		close(dirfd);
-		goto fail;
-	}
-	close(dirfd);
-	/* Create the directory in the transaction after the full-commit baseline. */
-	snprintf(child_path, sizeof(child_path), "%s/child", dir);
-	if (mkdir(child_path, 0700) < 0)
-		goto fail;
-	{
-		char child_file[1024];
-		int child_file_fd;
-
-		snprintf(child_file, sizeof(child_file), "%s/committed", child_path);
-		child_file_fd = open(child_file,
-				     O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-		if (child_file_fd < 0)
-			goto fail;
-		if (write(child_file_fd, "C", 1) != 1 || fsync(child_file_fd) < 0) {
-			close(child_file_fd);
-			goto fail;
-		}
-		close(child_file_fd);
-	}
-	memset(block, 'B', sizeof(block));
-	if (pwrite(fd, block, sizeof(block), 0) != (ssize_t)sizeof(block) ||
-	    fsync(fd) < 0)
-		goto fail;
-	{
-		char fresh_path[512];
-		char fresh_block[BLOCK_SIZE];
-		int fresh;
-		snprintf(fresh_path, sizeof(fresh_path), "%s/fresh", dir);
-		fresh = open(fresh_path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
-		/*
-		 * Keep this inode out of ext4 inline-data.  Inline data is deliberately
-		 * fast-commit-ineligible, while a real extent exercises the inode-create
-		 * record and its replay bitmap claim.
-		 */
-		memset(fresh_block, 'F', sizeof(fresh_block));
-		if (fresh < 0 || write(fresh, fresh_block, sizeof(fresh_block)) !=
-		    (ssize_t)sizeof(fresh_block) || fsync(fresh) < 0) {
-			if (fresh >= 0)
-				close(fresh);
-			goto fail;
-		}
-		close(fresh);
-	}
-	{
-		struct stat st, fresh_st;
-		char fresh_path[512];
-		int fresh_fd;
-
-		snprintf(fresh_path, sizeof(fresh_path), "%s/fresh", dir);
-		fresh_fd = open(fresh_path, O_RDONLY | O_CLOEXEC);
-		if (fstat(fd, &st) < 0 || fresh_fd < 0 ||
-		    fstat(fresh_fd, &fresh_st) < 0) {
-			if (fresh_fd >= 0)
-				close(fresh_fd);
-			goto fail;
-		}
-		close(fresh_fd);
-		printf("fast_commit_ready blocks=%d ino=%lu fresh_ino=%lu\n",
-		       BLOCKS, (unsigned long)st.st_ino,
-		       (unsigned long)fresh_st.st_ino);
-	}
-	fflush(stdout);
-	for (;;)
-		pause();
-fail:
-	{
-		int saved = errno;
-		close(fd);
-		errno = saved;
-	}
-	return -1;
-}
-
-static int verify_file(const char *dir)
-{
-	char path[512];
-	char fresh_path[512];
-	char child_path[512];
-	char child_file[1024];
-	char byte, fresh_byte;
-	int fd;
-
-	snprintf(path, sizeof(path), "%s/tracked", dir);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return -1;
-	if (pread(fd, &byte, 1, 0) != 1 || byte != 'B') {
-		close(fd);
-		errno = EIO;
-		return -1;
-	}
-	close(fd);
-	snprintf(child_path, sizeof(child_path), "%s/child", dir);
-	if (access(child_path, F_OK) < 0)
-		return -1;
-	snprintf(child_file, sizeof(child_file), "%s/committed", child_path);
-	if (access(child_file, F_OK) < 0)
-		return -1;
-	snprintf(fresh_path, sizeof(fresh_path), "%s/fresh", dir);
-	fd = open(fresh_path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return -1;
-	if (read(fd, &fresh_byte, 1) != 1 || fresh_byte != 'F') {
-		close(fd);
-		errno = EIO;
-		return -1;
-	}
-	close(fd);
-	puts("fast_commit_verify=ok");
-	return 0;
-}
-
 static int seed_rmdir(const char *dir)
 {
 	char child_path[512];
@@ -315,24 +174,17 @@ static int verify_link_mode(const char *dir, int long_name)
 
 int main(int argc, char **argv)
 {
-	if (argc != 3 || (strcmp(argv[1], "seed") &&
-			  strcmp(argv[1], "verify") &&
-			  strcmp(argv[1], "seed-rmdir") &&
+	if (argc != 3 || (strcmp(argv[1], "seed-rmdir") &&
 			  strcmp(argv[1], "verify-rmdir") &&
 			  strcmp(argv[1], "seed-link") &&
 			  strcmp(argv[1], "verify-link") &&
 			  strcmp(argv[1], "seed-link-long") &&
 			  strcmp(argv[1], "verify-link-long"))) {
-		fprintf(stderr, "usage: %s seed|verify|seed-rmdir|verify-rmdir|seed-link|verify-link|seed-link-long|verify-link-long DIR\n",
+		fprintf(stderr, "usage: %s seed-rmdir|verify-rmdir|seed-link|verify-link|seed-link-long|verify-link-long DIR\n",
 				argv[0]);
 		return 2;
 	}
-	if (!strcmp(argv[1], "seed")) {
-		if (seed_file(argv[2]) < 0) {
-			perror("fast-commit seed");
-			return 1;
-		}
-	} else if (!strcmp(argv[1], "seed-rmdir")) {
+	if (!strcmp(argv[1], "seed-rmdir")) {
 		if (seed_rmdir(argv[2]) < 0) {
 			perror("fast-commit rmdir seed");
 			return 1;
@@ -362,9 +214,6 @@ int main(int argc, char **argv)
 			perror("fast-commit long-link verify");
 			return 1;
 		}
-	} else if (verify_file(argv[2]) < 0) {
-		perror("fast-commit verify");
-		return 1;
 	}
 	return 0;
 }

@@ -3,8 +3,8 @@
 #
 # ea_references and xattr_block_refs both report zero checks in the 2026-11-30
 # run because every program wrote a one-byte xattr, which fits inline and never
-# creates the block the models inspect. ea_inode_references additionally needs
-# the image formatted with ea_inode (--features ea_inode).
+# creates the block the models inspect.  The ea_inode feature is still needed
+# for external EA-inode ownership checks.
 #
 # 0x384 = 900 bytes: above the ~150-byte inline threshold, below the 4 KiB
 # block size, so it lands in an external xattr block; with ea_inode enabled the

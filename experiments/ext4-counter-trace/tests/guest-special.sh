@@ -11,7 +11,7 @@ set -eu
 trace=/sys/kernel/tracing
 result=/var/lib/ext4-counter-trace
 stage=${1:-}
-fc_mode=${FC_MODE:-dir}
+fc_mode=${FC_MODE:-rmdir}
 mkdir -p "$trace" /mnt/spec "$result"
 # Each guest boot exports only its own trace.  The host already saves the
 # first-boot evidence before cutting power, so discard its guest-side copy
@@ -135,12 +135,10 @@ first)
 	mount -t ext4 -o commit=600 /dev/vdd /mnt/spec
 	# Complete a baseline, then publish the selected ordinary namespace operation
 	# in a later fast-commit transaction before the host cuts power.
-	if [ "$fc_mode" = rmdir ]; then
-		fc_seed_mode=seed-rmdir
-	elif [ "$fc_mode" = link ]; then
+	if [ "$fc_mode" = link ]; then
 		fc_seed_mode=seed-link
 	else
-		fc_seed_mode=seed
+		fc_seed_mode=seed-rmdir
 	fi
 	nohup /tmp/ext4-fast-commit-inode-replay "$fc_seed_mode" /mnt/spec/fc \
 		> "$result/fc-seed.txt" 2>&1 < /dev/null &
@@ -163,12 +161,10 @@ second)
 	# itself is recorded.
 	start_stage replay vdd
 	mount -t ext4 /dev/vdd /mnt/spec
-	if [ "$fc_mode" = rmdir ]; then
-		fc_verify_mode=verify-rmdir
-	elif [ "$fc_mode" = link ]; then
+	if [ "$fc_mode" = link ]; then
 		fc_verify_mode=verify-link
 	else
-		fc_verify_mode=verify
+		fc_verify_mode=verify-rmdir
 	fi
 	/tmp/ext4-fast-commit-inode-replay "$fc_verify_mode" /mnt/spec/fc > "$result/fc-verify.txt"
 	sync

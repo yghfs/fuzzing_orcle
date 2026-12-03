@@ -1,8 +1,21 @@
 # 联合实验验证记录
 
-以下记录 2026-11-25 至 28 日的观测层、公式门控故障注入与注入保真度验证结论。按用户要求，
-本实验 `results/` 下的历史运行目录已清空；下列历史统计保留为文字记录，原始 trace、报告和镜像不再随仓库保存。
-后续运行会重新生成独立的 campaign 目录。当前功能说明见 [README](README.md)。
+以下记录 2026-11-25 至 28 日的观测层、公式门控故障注入与注入保真度验证结论。
+`results/` 不随仓库保存，2026-12-03 按“结论级证据”清理后保留：
+
+- 仍保留在 `results/` 的 6 个 campaign（`campaign-sqb1tzw4`、`_e95bv3h`、
+  `z3_lb7p_`、`75ta0k36`、`_mfvge7u`、`6ucu4hug`；本文多处统计来自它们）：
+  目录内含 `report.json`、`offline.json`、构建绑定、program 输入/导出源，以及每轮
+  `feedback.json` / `plan.json` / `round-state.json` / `dmesg*.txt`；删除了
+  `trace.txt`、`joint.*`、`session.txt`、`checker/`、`coverage/`、`target-*.json`
+  （约 4.2 GB）。
+- `FINAL-REPRO-MAP.md`，以及复现证据：地图按名引用的 6 个 `repro-*` 目录，
+  加上按“case × carrier × site × 结果签名”去重后每个不同结论的代表，共保留
+  24 个 `repro-*`；最终内核快照 `error-sites-jy3rkeze/` 保留完整。
+- 未引用的重复 repro 变体（19 个）与两个早期内核的 `error-sites-*` 快照已删除。
+
+下列历史统计保留为文字记录；需要原始 trace 时只能按同一输入重跑（见 README 的
+`--program-dir`），压缩目录不能重建缺失的轨迹。当前功能说明见 [README](README.md)。
 
 ## 静态与构建核验
 

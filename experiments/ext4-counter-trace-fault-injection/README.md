@@ -120,6 +120,15 @@ python3 experiments/ext4-counter-trace-fault-injection/scripts/efi_feedback.py \
 重新导出并采集当前启动的基线与故障计划。新 campaign 使用新盘，不保证复现旧 campaign
 已经变化的磁盘状态；同一次 campaign 内的变体始终共用原挂载状态。
 
+**历史 campaign 是压缩保存的。** 2026-12-03 清理后，`results/campaign-*` 只保留
+结论级证据：`report.json`、`offline.json`、`e2fsck.txt`、构建绑定、program
+输入/导出源，以及每轮 `feedback.json` / `plan.json` / `round-state.json` /
+`dmesg*.txt` / `invariant-*.txt`。`trace.txt`、`joint.*`、`session.txt`、
+`checker/`、`coverage/`、`target-*.json` 已删除，因此上面那条
+`efi_feedback.py <round>` 离线重生成命令只对**新跑、未压缩**的 campaign 有效；
+历史结论以 `report.json` 和 `feedback.json` 为准，需要原始轨迹只能用同一输入重跑。
+逐目录的保留/删除清单见 [VALIDATION.md](VALIDATION.md) 开头。
+
 ## 文档与边界
 
 [故障注入协议和设计](FAULT-INJECTION.md) 说明资格、失败语义、反馈和会话协议；

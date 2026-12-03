@@ -6,6 +6,7 @@
 /.agents/
 /.config
 /work/
+/submissions/
 
 # Downloaded, extracted, or generated Linux source trees.
 /kernel/

@@ -6,7 +6,7 @@
     "fs/ext4/balloc.c": "27653202a8741c42776791d4a4b9d99eb56e52a9b6bfc9127be39d94c9f04bd4",
     "fs/ext4/bitmap.c": "e9ba24d26fbdfa1645199fb45d1530f99f94efc29774250e7908948409ea043e",
     "fs/ext4/block_validity.c": "e91277785e1e9c99401111f7f6abb75fabda87fb46d4af72a56f5ac590ddfa3a",
-    "fs/ext4/counter_models.c": "5aa1aef7596f9de965b30b76a37973364753e262169bcceb7edd4ea9637dcda4",
+    "fs/ext4/counter_models.c": "6a03731bc9e0d25b469354e728469b39fcb433935906c07c94d9dd3c0ce5c77a",
     "fs/ext4/counter_relations.c": "e2fa3a989c38a1a653bd4183813d7ad6af8b130ac99dadcdfa9b1be23aab70e1",
     "fs/ext4/counter_trace.c": "c1d52fdc3ca0160732935f3c788353cdc3e96dd5a78127499cba9d3845e5d8bc",
     "fs/ext4/crypto.c": "75d78a6107febf3c6bf6362019d8d432a74493815d496f40a77dc7358799deed",
@@ -21,7 +21,7 @@
     "fs/ext4/hash.c": "3f67cedec0e0b9f97d5364f6e43899337e4faaff48a3df30beced56193d5f6a2",
     "fs/ext4/ialloc.c": "217cd24462e8253c4cae30fa603b04554cd36f7a34e6e02133e804e486fe5df4",
     "fs/ext4/indirect.c": "17676d544bb16a4a55761c555be23f42ca25295f1d5202a1e68a51def67bf228",
-    "fs/ext4/inline.c": "7fbf4f360189614f32339b0bb221a7c44a51fbfebbdf5fb9c4b3719763ac8955",
+    "fs/ext4/inline.c": "139cd815299226357f20b4b1a4d1cc41cbf742e33f0975948e21ad582cca1b17",
     "fs/ext4/inode-test.c": "c14b1507275cf26f27b81e0d83b958f0bb2653c0c402551d959f06d852caff95",
     "fs/ext4/inode.c": "bf18bfb5938d08dc27cb05c15028e2859bb69fab362aded571ba640d355a1fb5",
     "fs/ext4/ioctl.c": "5664ebf53518f5112a9baedfdb39d919deae4869881073099ed142903d24c8ad",
@@ -46,7 +46,7 @@
     "fs/ext4/xattr_user.c": "9edb34db46c9d60cdefdfad8908fb476246f6fe17d1a71e1070f06532788224c",
     "fs/ext4/acl.h": "ef2e000a0bb991629bab6a814ef3974712065702135b8dd30d2a0fc5f58efb58",
     "fs/ext4/counter_trace.h": "082f5bd0df988d20e38d50a29e449ebcf4955bab121c0d20917d5a912579c7b3",
-    "fs/ext4/ext4.h": "72a8731520b78dbd22606a21825e7ccc73ff9bf8f2ff01256ec8af5479892d34",
+    "fs/ext4/ext4.h": "4d7365e883b97b23093d1b725666fbdded8ea853279759e789f4569bf1dbcf67",
     "fs/ext4/ext4_extents.h": "673cde1c12fe4d3f8cfbc1e879f6fec165cdb50bc8d595b9414ed24c24d3e48c",
     "fs/ext4/ext4_jbd2.h": "dccec89191d6e327c028261926e18f31c2b957608a77cf0cf1e67eb89bf4fae4",
     "fs/ext4/extents_status.h": "262d58c0deb81d8deee6483759fd16be36ba90e00eb35a679a6338fb29b4a6d4",
@@ -281,25 +281,25 @@
     },
     {
       "file": "fs/ext4/inline.c",
-      "line": 1126,
+      "line": 1082,
       "kind": "dirent",
       "source": "de->inode = 0;"
     },
     {
       "file": "fs/ext4/inline.c",
-      "line": 1700,
+      "line": 1656,
       "kind": "dirent",
       "source": "de->inode = cpu_to_le32(parent->i_ino);"
     },
     {
       "file": "fs/ext4/inline.c",
-      "line": 1702,
+      "line": 1658,
       "kind": "dirent",
       "source": "de->inode = 0;"
     },
     {
       "file": "fs/ext4/inline.c",
-      "line": 1708,
+      "line": 1664,
       "kind": "nlink",
       "source": "ext4_ct_nlink(inode, 2, \"NAMESPACE.NLINK.INIT_DIR\");"
     },

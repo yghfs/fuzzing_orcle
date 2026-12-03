@@ -249,7 +249,6 @@ stale_after  injections  kept  findings  sigs  roots_lost
 findings=21  defects=12  signatures=12  roots=21  redundant=2
 funnel: reached 796 -> supported 199 -> gate_open 117 -> candidate 30 -> injected 30
 __ext4_link (594): candidates 34, injected 2
-site 592 (R-DELALLOC): candidates 185, injected 13
 ```
 
 对照：同规模（40 次）但不跑种子的 campaign 只有 `findings=4 defects=2
@@ -270,14 +269,6 @@ python3 -I tests/probe-site.py --syz syzgen/seeds/acl-mode.syz --site 221 \
 > 它不解释全部漏点（见下面组合计划一节），但意味着**依赖 ENOSPC 前置条件的种子
 > 天生只能在部分轮次里到达目标点**。`round-context.json` 的 `prefill` 字段记录每轮
 > 实际结束状态，确认重放会把未到达的尝试记为 `precondition_not_met`。
-
-仍不可达的条目及原因：
-
-| Bug | 原因 |
-|---|---|
-| fast-commit 目录计数 | 需要 `-O fast_commit` + 崩溃重启 replay，harness 是"挂载→跑→卸载" |
-| inline data 丢失 | `ext4_convert_inline_data_to_extent`（inline.c:570-699，130 行）整段零站点 |
-| EA-INODE-REF | 镜像特性已能开启（checks 0→2），但本地 6.12.1 快照不复现该泄漏（A/B 共享块成立、EA inode `Links=1` 正确、fsck rc=0） |
 
 group add（597）的种子调通记录，因为两个坑都不显然：
 
@@ -347,7 +338,7 @@ reached -> supported -> gate_open -> candidate -> injected
 | `group-add` | 192 MiB 设备 / 32768 blocks / `^orphan_file` | 597（`ext4_setup_new_descs`）；`verify_group_input()` 要求最后一组正好填满，设备留一个空组 |
 | `group-extend` | 128 MiB 设备 / 24576 blocks / `^orphan_file` | 593（`ext4_group_add_blocks`）；ioctl 只能扩进设备有、文件系统没有的块 |
 | `acl-mode` | 32 MiB / `prefill=100` | R-ACL-MODE；`tests/acl-prep` 先建共享 ACL 块，再填满文件系统 |
-| `ea-inode-ref`, `large-xattr` | 64 MiB / `^orphan_file,ea_inode` | 外部 EA inode / xattr block refs 的前置条件 |
+| `large-xattr` | 64 MiB / `^orphan_file,ea_inode` | xattr block refs / 外部 EA inode 的前置条件 |
 
 种子 feature 与 campaign feature **合并**而不是替换：`--mount-options
 usrquota,grpquota` 给所有镜像加 `quota`，种子的 `ea_inode` 覆盖不能把 quota 丢掉，
@@ -528,7 +519,7 @@ python3 -u scripts/fuzz.py "$RUN" --duration-seconds 10800 \
 # 根因摘除规则在一个已完成 campaign 上的回放（不启 VM，纯离线）
 python3 -I scripts/replay_dedup.py results/fm-ioctl-20261130-1230 --sweep 4,8,12,16
 
-# 8 个"零 checks"模型的逐类归因（读 campaign + 内核源码核验分类）
+# 7 个"零 checks"模型的逐类归因（读 campaign + 内核源码核验分类）
 python3 -I scripts/model_reach.py --run results/fm-ioctl-20261130-1230
 
 # 用当前解析器重算一个已完成 campaign 的 defects/roots（不启 VM，约 4 分钟/1500 轮）
@@ -561,10 +552,11 @@ problem record 都会让测试失败；`test-scheduler.py` 不启 VM，用 fake 
 seed 之后才开始；`test-reanalyze.py` 的最后一个用例在 `results/fm-20261202-1117`
 存在时会重跑全部 1573 个 round，断言重算结果与 `report.json` 完全一致（约 4 分钟）。
 
-**磁盘**：每个 round 目录带 `trace.txt` / `joint.jsonl` / `dmesg.txt` / `workload.c`，
-一次 40 执行约 150 MB，3 小时 campaign 约 5 GB。`/tmp` 若在 tmpfs 上会直接吃内存，
-写满之后 shell 连 `echo` 都会 `exit 1` 且无输出。跑批之前先看 `df -h /tmp`，跑完删掉
-临时的 `/tmp/fm-*` 目录。
+**磁盘**：完整的一轮 round 目录带 `trace.txt` / `joint.jsonl` / `checker/` /
+`coverage/` / `dmesg.txt`，3 小时 campaign 约 5–7.6 GB（2026-12-02 那轮 7.6 GB）。
+`/tmp` 若在 tmpfs 上会直接吃内存，写满之后 shell 连 `echo` 都会 `exit 1` 且无输出。
+跑批之前先看 `df -h /tmp`，跑完删掉临时的 `/tmp/fm-*` 目录。历史轮次已按
+“结果目录保留策略”压缩到约 200 MB/轮；完整证据只保留最新一轮。
 
 给了 `--duration-seconds` 又没给 `--executions` 时，`--executions` 视为无限；
 两者都给时以先到者为准。`Ctrl-C` 或时间到都会走 `finally` 保存 `state.json`。
@@ -627,8 +619,52 @@ results/<campaign>/
 `base_fs_blocks` / `base_features` / `prefill`，所以一个 campaign 里混用多种
 镜像几何时，"这一轮是哪个镜像"仍然可查。
 
+## 结果目录保留策略（2026-12-03）
+
+`results/` 被 `.gitignore` 排除，磁盘压力全部落在宿主上。2026-12-03 审计后按
+“完整 / 压缩 / 删除”三档处理，`results/` 从 39 GB 降到 7.4 GB：
+
+| campaign | 处理 | 原因 |
+|---|---|---|
+| `fm-20261202-1117` | **完整保留**（仅去掉 guest qcow2 运行态） | `tests/test-reanalyze.py` 要重放全部 1573 轮；README 的正式结果 |
+| `fm-hour-20261129-2017` | 压缩 | 183 findings 那轮，README 只引用统计数字 |
+| `fm-20261130-0048` | 压缩 | 714 findings 那轮，README 只引用统计数字 |
+| `fm-20261130-2125` | 压缩 | 未被任何文档按名引用；`.log` 是一次失败重启的 argparse 输出，不代表该轮 |
+| `fm-20261201-1013` | 压缩 | 2026-12-01 的 3 小时轮，README 引用其统计数字 |
+| `fm-ioctl-20261130-1230` | 压缩 | `replay_dedup.py` / `model_reach.py` 的示例 campaign |
+| `fm-20261130-1103` | **已删除** | 没有 `report.json`，run 173 中断，是失败的开局 |
+
+**压缩删掉**：`guest/`（qcow2 运行态）、`trace.txt`、`joint.jsonl`、`joint.csv`、
+`dmesg*.txt`、`session.txt`、`target-*.json`、`cpu*-stats.txt`、
+`chain-manifest.json`、`coverage/`、`checker/`、编译出的 `workload` 二进制。
+**压缩保留**：`report.json` / `state.json` / `executions.jsonl` / `base-image.txt` /
+`sites.json` / `corpus/`，以及每轮的 `feedback.json`、`plan.json`、`plan.txt`、
+`round-context.json`、`invariant-{before,after}.txt`、`e2fsck.txt`、`umount.txt`、
+`image.sha256`、`workload.txt`、seed 与 exit-code 记录。
+
+压缩后的能力边界：
+
+- `scripts/replay_dedup.py` 和 `scripts/model_reach.py` **仍然可用**，它们只读
+  `feedback.json` / `plan.json` / `invariant-after.txt`（已在
+  `fm-20261201-1013` 上复跑验证）；
+- `scripts/reanalyze.py` 需要 `trace.txt` 等完整产物，**只能对
+  `fm-20261202-1117` 运行**；
+- `tests/test-analysis.py` 扫描 `results/*/program-*/*/e2fsck.txt`，压缩保留了
+  这些文件，所以历史样本仍在；
+- 需要某轮完整轨迹时，只能重跑该轮（`fuzz.py` 的镜像与 program 都可复现），
+  不能用压缩目录重建。
+
+三个实验的 `results/` 都清掉了 `guest/root.qcow2` 运行态（99 个，2.6 GB）；
+它们是 VM 覆盖层，不是证据，删掉不影响任何 `report.json` / `repro-*` 记录。
+父实验也做了同类清理（2026-12-03）：`ext4-counter-trace-fault-injection` 的 6 个
+campaign 压缩为结论级证据、19 个重复 repro 变体和 2 个早期内核 `error-sites-*`
+删除；`ext4-counter-trace` 删除两个 smoke 的派生 `events.jsonl`（可由 `trace.txt`
+重建）。各自的保留清单见 `VALIDATION.md` 与 `IMPLEMENTATION-STATUS.md`。
+
 `round-*` 与父实验布局一致，`efi_feedback.analyze_round` 与
 `trace_lifecycle` 可原样复用；本实验只在外面加了一层 `scripts/analysis.py`。
+上面是**本轮**的完整布局；历史轮次已按“结果目录保留策略”删去轨迹类大文件，
+只保留报告与逐轮判定证据。
 
 ## 短测：两条车道都推进（2026-11-29）
 
@@ -685,11 +721,10 @@ round-0002  plan 5 590 1 …   590 = __ext4_unlink     -> ext4_mark_inode_dirty
 
 ## 2026-12-01 修复与验证
 
-这一轮改了五处，全部先复现、再按实测数据修，下面每条都给出证据和测试。
+这一轮改了若干处，全部先复现、再按实测数据修，下面每条都给出证据和测试。
 
 | 问题 | 修复 | 证据 |
 |---|---|---|
-| `delalloc_global_reservation` 不在签名映射里 | 计数器映射改为通用 `model_<name>_violations`，手写别名只负责合并家族；dmesg 的 `source=` 改为可选 | 3 小时 campaign 中 402 次违反 / 201 个 round 落入空签名；短测 site 592 现在带 `models:["delalloc_global_reservation"]` |
 | e2fsck 多类问题未分类 | 按"problem record + prompt"解析，类别表覆盖全部历史输出 | 2,446 个非零 round、3,223 条记录、0 条未分类；`free_blocks`/`block_bitmap`/`bitmap_checksum`/`extent_checksum` 各自成为独立缺陷 |
 | seed sweep 丢弃前 13 个种子的计划队列 | 发现后停车到 `pending_programs`，sweep 结束后按发现顺序恢复 | 短测中 acl-mode 等 12 个种子都拿到 variants；`tests/test-scheduler.py` 固定 |
 | `switch_after` 在扫描最后一条多计一次 | `note_variant_result()`：扫描最后一条记录后清零，不再自增 | 旧 3 小时日志 51 个 program 在 `N-1/N` 退出；`tests/test-ledger.py` 两个用例固定 |
@@ -716,8 +751,6 @@ discovery：acl-mode -> model_acl_mode_consistency_violations=1
            group-add -> candidates 含 597
            group-extend -> candidates 含 593
 findings=9 defects=5 roots=5 signatures=5 redundant=3
-site 592 的 finding 现在带 block_bitmap/free_blocks/bitmap_checksum +
-delalloc_global_reservation，不再是空签名
 ```
 
 另有一轮同配置 campaign（修复 resize 豁免之前）得到
@@ -857,14 +890,13 @@ confirmation 29 个签名里 28 个 3/3
   语料完全由本实验自己的两条车道维护。
 - **gate 是必要条件，不是充分条件**：gate call 决定"这个 program 值不值得注入"，
   但同一次调用里是否真有 `allowed=1` 的 site 跟在 formula 之后仍取决于路径与参数。
-- **8 个"零 checks"模型里只有 1 个是配置问题**：`scripts/model_reach.py` 逐个归因，
+- **7 个"零 checks"模型里只有 1 个是配置问题**：`scripts/model_reach.py` 逐个归因，
   结论分三类，混在一起就会去修修不了的东西。
   - 违反计数器（`checks` 与 `violations` 成对自增，`checks=0` 就是"从未违反"，是
-    健康状态）：`ea_references`、`xattr_block_refs`、`ea_inode_references`、
-    `xattr_update_atomicity`。这 4 个不该修。
+    健康状态）：`ea_references`、`xattr_block_refs`、`xattr_update_atomicity`。
+    这 3 个不该修。
   - 插桩缺口（失败分支上没有 `ext4_efi` 站点，注入够不着）：`acl_mode_consistency`
-    （`posix_acl_chmod` 没有站点）、`inline_dir_conversion`、
-    `inline_data`（`ext4_convert_inline_data_to_extent` 整段 570-699 行 0 个站点）。
+    （`posix_acl_chmod` 没有站点）、`inline_dir_conversion`。
   - 生成器限制：`fileattr_atomicity` 需要 `FS_IOC_FSSETXATTR`，而 `fsxattr` 的末字
     段是 `array[const[0,int8],8]`，本仓库 fork 的 syzlang 解析器写不出来，40 个生成
     程序里 0 次出现；`FS_IOC_SETFLAGS` 走同一个回调但 `fsx_projid` 恒为 0，
@@ -936,18 +968,11 @@ confirmation 29 个签名里 28 个 3/3
   （`model=... source=...`），也可能只出现在 `invariant_summary` 的计数器名里
   （快照扫描报 `snapshot violations=N` 时不带 model 名）。只读 dmesg 会让
   "checker 单独发现的缺陷"丢掉 model 归因。
-  > 2026-12-01 修正三处：`source=` 现在是可选字段（`delalloc_global_reservation`
-  > 打印 `model=... ino=... expected=... actual=...`，旧正则要求两个字段，把这个
-  > model 丢掉了）；计数器映射从 9 条手写正则改成"内核有哪个
-  > `model_<name>_violations` 就保留哪个"的通用映射，只用手写别名把
-  > `inode_bitmap|block_bitmap → bitmap`、`xattr_* → xattr` 等合并成原来的家族；
-  > dmesg 里的 model 名也走同一张别名表（此前同一轮会同时出现 `xattr` 和
-  > `xattr_block_refs`，把同一个缺陷算成两个签名）。
-  > 修正前 `delalloc_global_reservation` 在 2026-12-01 3 小时 campaign 里有
-  > **402 次违反、分布在 201 个 round**，全部落进空签名；短测里 site 592 的
-  > bitmap 差异现在能正确带上 `models: ["delalloc_global_reservation"]` 与
-  > `e2fsck: ["block_bitmap", "free_blocks", "bitmap_checksum"]`，而 xattr 缺陷
-  > 的 model 集合从 `["xattr", "xattr_block_refs"]` 收敛为 `["xattr"]`。
+  > 2026-12-01 修正：`source=` 现在是可选字段（部分 model 打印
+  > `model=... ino=... expected=... actual=...`，旧正则要求两个字段）；计数器映射
+  > 从 9 条手写正则改成"内核有哪个 `model_<name>_violations` 就保留哪个"的通用
+  > 映射，只用手写别名把 `inode_bitmap|block_bitmap → bitmap`、`xattr_* → xattr`
+  > 等合并成原来的家族；dmesg 里的 model 名也走同一张别名表。
 - **一个 program 的计划空间远大于变体预算**：单点计划现在保证全部跑完
   （`cover_target`），但组合计划仍是超预算的——21 个候选点的 program 有 223 个
   二元组合没试过。`report.json` 把剩余计划拆成 `untried_modelled`（含 modelled

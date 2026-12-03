@@ -12,11 +12,15 @@ spec = importlib.util.spec_from_file_location("analyzer", project / "scripts/ana
 analyzer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(analyzer)
 source = pathlib.Path(sys.argv[1])
-assert analyzer.analyze(source)["passed"]
 
 with tempfile.TemporaryDirectory() as temp:
     fixture = pathlib.Path(temp) / "trace"
     shutil.copytree(source, fixture)
+    # analyze() writes events.jsonl into its argument, so the baseline check
+    # runs on the copy too. Running it on `source` regenerated a ~460 MiB
+    # derived file inside the archived smoke directory on every test run,
+    # contradicting this file's "the source is unchanged" promise.
+    assert analyzer.analyze(fixture)["passed"]
     trace = fixture / "trace.txt"
     original = trace.read_text()
     epoch = json.loads((fixture / "regular-start.json").read_text())["epoch"]

@@ -2,9 +2,9 @@
   "schema": 1,
   "kernel_version": "6.12.1",
   "mode": "observe_only",
-  "review_csv_sha256": "eec2a8f13654b148a7c0618b3fb26dbf0d5c8d44771eb52de947ea0e14e1af75",
-  "base_patch_sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
-  "patch_sha256": "a707f5f31edc67e8fed235256f6b82129aef1800e568058a83c4b0ade4b84eeb",
+  "review_csv_sha256": "383f5ba0e1eebaff7be7dd124c6c979f4495744fdf348be1ed4ed189fb9b3eba",
+  "base_patch_sha256": "aef6800128275d2cb4a2483b83d0f836718d86d5fc60c027f6583a352e71ebab",
+  "patch_sha256": "db33aebd05488ea5f498ca16f2e19f03abefeb1d4bf8401954db1617a629a7c7",
   "replay_verified": true,
   "inputs": {
     "scripts/instrument-sites.py": "4b53ddd50d5e63739119e459e7028a1788ccca634059485922c3a2a3b0c10dcb",
@@ -14,10 +14,10 @@
     "instrumentation/error_site_trace.c": "e9703980c10dde5d27ad266e98a01af8c397f619c7b65be527c770c9918dd086"
   },
   "summary": {
-    "candidate_records": 597,
-    "realistic_records": 275,
-    "instrumented_records": 275,
-    "source_locations": 273,
+    "candidate_records": 596,
+    "realistic_records": 274,
+    "instrumented_records": 274,
+    "source_locations": 272,
     "translation_units": 28,
     "source_files": 31
   },
@@ -85,7 +85,7 @@
     {
       "path": "fs/ext4/error_site_table.h",
       "baseline_sha256": null,
-      "instrumented_sha256": "7a36b04a655f6ca18372b246e2131448678124116d274c497c521d105de1229a"
+      "instrumented_sha256": "6ddfc5c64c416b711669e95b0f9f98872717586e0474821f136dbef8dce96a57"
     },
     {
       "path": "fs/ext4/error_site_trace.c",
@@ -94,8 +94,8 @@
     },
     {
       "path": "fs/ext4/ext4.h",
-      "baseline_sha256": "72a8731520b78dbd22606a21825e7ccc73ff9bf8f2ff01256ec8af5479892d34",
-      "instrumented_sha256": "cd44e48cc4da1618bf72fd79f38e5086061f8d6f8d252204b6955caa03101c13"
+      "baseline_sha256": "4d7365e883b97b23093d1b725666fbdded8ea853279759e789f4569bf1dbcf67",
+      "instrumented_sha256": "6752b80d2d65719e9a02df5716460b0690eeec5a18a04c92672f0ed9be3c448e"
     },
     {
       "path": "fs/ext4/ext4_jbd2.c",
@@ -144,8 +144,8 @@
     },
     {
       "path": "fs/ext4/inline.c",
-      "baseline_sha256": "7fbf4f360189614f32339b0bb221a7c44a51fbfebbdf5fb9c4b3719763ac8955",
-      "instrumented_sha256": "944fc3855053231d4152c3c4679b3835069afd70f6b2068b3a5a6836747acc48"
+      "baseline_sha256": "139cd815299226357f20b4b1a4d1cc41cbf742e33f0975948e21ad582cca1b17",
+      "instrumented_sha256": "f52b1a982cff78c2bee57ec8474b03a4e8363654dba0f98116fe23736c051382"
     },
     {
       "path": "fs/ext4/inode.c",
@@ -160,7 +160,7 @@
     {
       "path": "fs/ext4/mballoc.c",
       "baseline_sha256": "09849f55a6ed28965b9ee906c0572b443cc67a5e30e772f201642204dd6ca196",
-      "instrumented_sha256": "826e609547a29335dd7d9c38065802026d130cecbd2eb89f1b903f1023f64da7"
+      "instrumented_sha256": "c31950d065f7c887c57c527ae68df8403cd26bedd74fdecb76c1286b3b3765ed"
     },
     {
       "path": "fs/ext4/mmp.c",
@@ -1620,10 +1620,10 @@
       "source_spelling": "kmalloc",
       "source_expression": "kmalloc(inline_size, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 1227,
+      "mapped_line": 1183,
       "translation_unit_id": 14,
       "runtime_selector": "169",
-      "instrumented_line": 1228
+      "instrumented_line": 1184
     },
     {
       "site_id": 171,
@@ -1638,10 +1638,10 @@
       "source_spelling": "kmalloc",
       "source_expression": "kmalloc(inline_size, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 1408,
+      "mapped_line": 1364,
       "translation_unit_id": 14,
       "runtime_selector": "171",
-      "instrumented_line": 1409
+      "instrumented_line": 1365
     },
     {
       "site_id": 172,
@@ -1656,10 +1656,10 @@
       "source_spelling": "kmalloc",
       "source_expression": "kmalloc(inline_size, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 1527,
+      "mapped_line": 1483,
       "translation_unit_id": 14,
       "runtime_selector": "172",
-      "instrumented_line": 1528
+      "instrumented_line": 1484
     },
     {
       "site_id": 173,
@@ -1674,10 +1674,10 @@
       "source_spelling": "kmalloc",
       "source_expression": "kmalloc(inline_size + 1, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 1643,
+      "mapped_line": 1599,
       "translation_unit_id": 14,
       "runtime_selector": "173",
-      "instrumented_line": 1644
+      "instrumented_line": 1600
     },
     {
       "site_id": 174,
@@ -1692,10 +1692,10 @@
       "source_spelling": "kmalloc",
       "source_expression": "kmalloc(value_len, GFP_NOFS)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 2025,
+      "mapped_line": 1981,
       "translation_unit_id": 14,
       "runtime_selector": "174",
-      "instrumented_line": 2026
+      "instrumented_line": 1982
     },
     {
       "site_id": 175,
@@ -1764,10 +1764,10 @@
       "source_spelling": "buffer_write_io_error",
       "source_expression": "buffer_write_io_error(bh)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 4320,
+      "mapped_line": 4317,
       "translation_unit_id": 15,
       "runtime_selector": "(EXT4_ERROR_SITE_TU == 15 ? 187 : EXT4_ERROR_SITE_TU == 25 ? 447 : EXT4_ERROR_SITE_TU == 26 ? 550 : 0)",
-      "instrumented_line": 4321
+      "instrumented_line": 4318
     },
     {
       "site_id": 189,
@@ -3762,10 +3762,10 @@
       "source_spelling": "buffer_write_io_error",
       "source_expression": "buffer_write_io_error(bh)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 4320,
+      "mapped_line": 4317,
       "translation_unit_id": 25,
       "runtime_selector": "(EXT4_ERROR_SITE_TU == 15 ? 187 : EXT4_ERROR_SITE_TU == 25 ? 447 : EXT4_ERROR_SITE_TU == 26 ? 550 : 0)",
-      "instrumented_line": 4321
+      "instrumented_line": 4318
     },
     {
       "site_id": 450,
@@ -4608,10 +4608,10 @@
       "source_spelling": "buffer_write_io_error",
       "source_expression": "buffer_write_io_error(bh)",
       "mapping_note": "unchanged_call_expression",
-      "mapped_line": 4320,
+      "mapped_line": 4317,
       "translation_unit_id": 26,
       "runtime_selector": "(EXT4_ERROR_SITE_TU == 15 ? 187 : EXT4_ERROR_SITE_TU == 25 ? 447 : EXT4_ERROR_SITE_TU == 26 ? 550 : 0)",
-      "instrumented_line": 4321
+      "instrumented_line": 4318
     },
     {
       "site_id": 551,
@@ -5080,24 +5080,6 @@
       "translation_unit_id": 20,
       "runtime_selector": "591",
       "instrumented_line": 4111
-    },
-    {
-      "site_id": 592,
-      "translation_unit": "fs/ext4/mballoc.c",
-      "call_instance": 0,
-      "source": "fs/ext4/mballoc.c",
-      "line": 4069,
-      "column": 8,
-      "caller": "ext4_mb_mark_context",
-      "callee": "ext4_handle_dirty_metadata",
-      "confidence": "high",
-      "source_spelling": "ext4_handle_dirty_metadata",
-      "source_expression": "ext4_handle_dirty_metadata(handle, NULL, gdp_bh)",
-      "mapping_note": "unchanged_call_expression",
-      "mapped_line": 4231,
-      "translation_unit_id": 17,
-      "runtime_selector": "592",
-      "instrumented_line": 4232
     },
     {
       "site_id": 593,

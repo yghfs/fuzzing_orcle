@@ -45,7 +45,6 @@
 3. **场景矩阵：通过历史短 campaign 与定向 VM。** 六段 `scenario=all` 短 campaign 目录已清理；历史汇总显示 192 条生成 syscall 全部 native 核验，KCOV 六个样本完整，regular/bigalloc/inline 三个镜像均通过稳定快照、独立磁盘 checker 和 `e2fsck`。relations 和 special 定向场景分别覆盖 orphan/xattr/inode eviction、bigalloc、resize 和 fast-commit replay。
 4. **新增公式：通过当前源码的定向 VM 检查。** 根目录 `公式.md` 中 `R-IH`、`R-IEVICT`、`R-IDELTA-EVICT`、`O-LIFE`、`O-LIFE-DELTA`、`O-LIFE-FREE`、`XATTR-REF`、`XATTR-REF-DELTA` 和 xattr checksum 已进入 runtime/offline checker、trace 与定向测试。定向运行目录已清理，范围和限制以本文件为唯一摘要。
 
-**Fast-commit 特殊路径观察到真实 `R-UG` 持久差异。** 原始 special 运行目录已清理；根目录 [`FAST-COMMIT-DIR-COUNT-FINDING.md`](FAST-COMMIT-DIR-COUNT-FINDING.md) 保留唯一 finding 报告。该报告记录断电恢复后 inode bitmap 独立扫描得到目录数 4，而 group descriptor 保存 3；独立磁盘 checker 与 `e2fsck -fn` 均报告同一个不一致。它不是“磁盘计数正确”的通过，也不应被普通稳定一致性检查吞掉。
 
 syzkaller 生成器现将 `-calls N` 补齐为恰好 N 个 syscall，而不把 syzkaller 的“最多 N 个”误当成固定测量预算。KCOV guest 默认缓冲为 16,777,216 项，runtime 上限、host parser 和回归测试保持一致。
 

@@ -1,7 +1,7 @@
 # ext4 Bug Inventory
 
-历史复核主体截至 2026-11-02，extent v2 补充截至 2026-11-10，独立 ext4 三候选补充截至 2026-11-16；文档边界核对于 2026-11-11。2026-12-01 追加三项运行时复现（EA-INODE-REF、R-DELALLOC、R-ACL-MODE），见新增章节。
-本次未重跑 2026-11-02 之前的历史内核实验，也未重新查询上游最新 HEAD；“主线状态”仅指各条明确列出的历史版本；2026-12-01 三项的构建与运行版本单独注明。
+历史复核主体截至 2026-11-02，extent v2 补充截至 2026-11-10，独立 ext4 三候选补充截至 2026-11-16；文档边界核对于 2026-11-11。2026-12-01 追加 R-ACL-MODE 运行时复现，见新增章节。
+本次未重跑 2026-11-02 之前的历史内核实验，也未重新查询上游最新 HEAD；“主线状态”仅指各条明确列出的历史版本；2026-12-01 R-ACL-MODE 的构建与运行版本单独注明。
 当前实现与结果可用性见 [实现状态](experiments/ext4-counter-trace/IMPLEMENTATION-STATUS.md)。此清单记录已观察问题、源码定位和证据结论。重复或过时的历史运行目录
 按本轮清理要求移除；规范的当前块层 EIO 记录、必要的源码语义注入材料、修复对照和可重跑
 脚本保留。历史数值与证据边界保留在这里。核心公式范围见 [`公式.md`](公式.md)。下文的
@@ -37,27 +37,16 @@ ordered 模式 20 秒、60 秒和 `data=journal` 30 秒的普通 syscall workloa
 
 ## 分类速览
 
-- **核心公式已审计路径**：group extend 容量/bitmap 一致性、普通 mkdir/rmdir/unlink/rename/linkat 的目录计数及 `R-LINK`。group add 失败后 resize inode 指向未发布容量之外的块，是同一审计范围发现的持久化 resize metadata defect；本轮并未证明旧声称的 `R-BSUM`/`R-ISUM` mismatch。inode eviction 仍保留作生命周期审计材料，但按本轮最终报告降级为保守恢复语义。自然 inode/block quota `EDQUOT` 的失败回滚验证通过；新增 fast-commit replay 目录计数漏洞单列如下。
-- **新增已复现公式漏洞**：fast-commit replay 新目录后 `bg_used_dirs_count` 少计一个，违反 `R-UG`。使用普通 `mkdir`、文件 `fsync` 和 host hard-stop 自然触发；稳定运行时扫描、离线 bitmap/inode 扫描及 `e2fsck` 三方确认。复现报告见 [`FAST-COMMIT-DIR-COUNT-FINDING.md`](experiments/ext4-counter-trace/FAST-COMMIT-DIR-COUNT-FINDING.md)。
+- **核心公式已审计路径**：group extend 容量/bitmap 一致性、普通 mkdir/rmdir/unlink/rename/linkat 的目录计数及 `R-LINK`。group add 失败后 resize inode 指向未发布容量之外的块，是同一审计范围发现的持久化 resize metadata defect；本轮并未证明旧声称的 `R-BSUM`/`R-ISUM` mismatch。inode eviction 仍保留作生命周期审计材料，但按本轮最终报告降级为保守恢复语义。自然 inode/block quota `EDQUOT` 的失败回滚验证通过。
 - **历史 forced-shutdown 样本**：早期 `EXT4_IOC_SHUTDOWN` 竞态没有作为当前持久化 finding 证据；其无效和重复运行目录已于 2026-11-02 清理。当前结论使用正常卸载后的源码语义复核与块层 `EIO` 记录。
 - **历史主线核对**：当次记录的 torvalds/linux HEAD 为 `32c52ec87d6245ee2d12ed5dd509e40062939b50`。已从该 HEAD 核对 `fs/ext4/namei.c`：下列 unlink、rename 和 mkdir 错误出口更新顺序均仍存在，未发现相应回滚修复。
 - **此前 syscall-only 扩展不变量**：extent `i_blocks`、EA inode 引用、共享 xattr block COW 引用，以及 orphan-file slot；它们分别由 extent 可达性、EA 容器引用、xattr 条目引用和 orphan 生命周期约束。
-- **2026-11-01 源码语义注入复核**：除 fast-commit 外，5 项违反核心容量/命名空间计数后置条件的条件性缺陷得到正常卸载后的磁盘证据：group extend、mkdir、rmdir、unlink、普通 rename；group add 另有失败 resize 后非法 resize-inode 引用的持久化缺陷，但没有证明 active-group `R-BSUM`/`R-ISUM` totals mismatch。`rename_setent_dirty` 的 `-ENOSPC` 合法返回值替代是同一 rename 链接计数缺陷的另一条 caller-error-path 复现；该 hook 跳过 `jbd2_journal_dirty_metadata()`，因此没有实际执行 credit exhaustion 分支，也不构成第七个独立根因。eviction 属源码规定的保守恢复行为；orphan-file/xattr 本轮没有取得可归因于该单项且完成 journal recovery 的持久化证据，不计入。逐项边界和证据见下方复核表及 [`FINAL-AUDIT-20261031.md`](experiments/ext4-source-fault-study/FINAL-AUDIT-20261031.md)。
+- **2026-11-01 源码语义注入复核**：5 项违反核心容量/命名空间计数后置条件的条件性缺陷得到正常卸载后的磁盘证据：group extend、mkdir、rmdir、unlink、普通 rename；group add 另有失败 resize 后非法 resize-inode 引用的持久化缺陷，但没有证明 active-group `R-BSUM`/`R-ISUM` totals mismatch。`rename_setent_dirty` 的 `-ENOSPC` 合法返回值替代是同一 rename 链接计数缺陷的另一条 caller-error-path 复现；该 hook 跳过 `jbd2_journal_dirty_metadata()`，因此没有实际执行 credit exhaustion 分支，也不构成第七个独立根因。eviction 属源码规定的保守恢复行为；orphan-file/xattr 本轮没有取得可归因于该单项且完成 journal recovery 的持久化证据，不计入。逐项边界和证据见下方复核表及 [`FINAL-AUDIT-20261031.md`](experiments/ext4-source-fault-study/FINAL-AUDIT-20261031.md)。
 - **2026-11-02 真实块层 EIO 复核**：通过 QEMU `blkdebug` 让 guest 的实际块请求返回 `EIO`，并在正常卸载后离线检查。group extend、rmdir、unlink、普通 rename 均命中清单所述错误位置并留下对应磁盘不一致；mkdir 的块层 EIO 命中 `add_dirent_to_buf()` 较早的错误出口并留下悬空目录项，但在父 `nlink` 已递增后的精确 dirty 分支暂停/清缓存复核中没有命中 EIO，mkdir 成功。group add 的真实写 EIO 触发 JBD2 abort；该 finding 依赖 `ext4_mb_add_groupinfo()` 的分配失败 `-ENOMEM`，块 I/O 错误不验证这一条件。故 5 项核心计数 finding 中 4 项有精确块层 EIO 复核，mkdir 有相邻错误分支的真实 EIO 持久化复核，精确分支仍只有源码语义注入证据；细节和证据链接见 [`PHYSICAL-IO-CORE-20261102.md`](experiments/ext4-source-fault-study/PHYSICAL-IO-CORE-20261102.md)。这里的“真实块层 EIO”指 QEMU 向 guest 返回 I/O 错误，不是宿主物理介质故障。
 - **2026-11-16 独立 ext4 三候选复核**：在独立 Linux 快照上使用 QEMU `blkdebug`，只对目标 syscall 窗口返回真实 guest-visible `EIO`。`linkat`、`FALLOC_FL_PUNCH_HOLE` 和碎片化 `FALLOC_FL_COLLAPSE_RANGE` 均在正常卸载后留下持久化不一致；对应故障组 `e2fsck -fn` 返回 4，控制组返回 0。三项分别违反 `R-LINK`、extent ownership/bitmap 和 extent `i_blocks` 后置条件；`RENAME_EXCHANGE` 父目录计数候选因真实 EIO 先命中既有 cross-rename 路径、ENOMEM 复核 clean，未计入独立 finding。完整报告见 [`INDEPENDENT-THREE-CANDIDATES-20261116.md`](experiments/ext4-source-fault-study/INDEPENDENT-THREE-CANDIDATES-20261116.md)，只读校验器见 [`verify-independent-ext4-audit.py`](experiments/ext4-source-fault-study/scripts/verify-independent-ext4-audit.py)。
-- **2026-12-01 三项运行时复现**：EA 缓存 xattr block 复用泄漏 EA inode 引用（`EA-INODE-REF`，自然路径，`e2fsck -fn` 返回 4）；`ext4_mb_mark_context()` 部分失败后 `s_dirtyclusters_counter` 双重递减（`R-DELALLOC`，EFI caller-lift，checker 2 次违例、离线块泄漏）；`chmod` 的 ACL 重写 ENOSPC 后新 mode 仍持久化（`R-ACL-MODE`，自然 ENOSPC，raw inode/ACL 解码）。三项均在正常卸载后离线确认，控制组干净；触发方式、归因边界和未修复项见新增章节。
-- **历史修复**：inline data 长度溢出 Oops 已由上游修复，本清单只保留修复记录。
+- **2026-12-01 运行时复现**：`chmod` 的 ACL 重写 ENOSPC 后新 mode 仍持久化（`R-ACL-MODE`，自然 ENOSPC，raw inode/ACL 解码）。正常卸载后离线确认，控制组干净；触发方式、归因边界和未修复项见新增章节。
 
 ## 核心计数公式
-
-### fast-commit replay 新目录后 group directory count 未增加（已确认）
-
-- 公式归属：`R-UG`，稳定运行时的 group `bg_used_dirs_count` 必须等于该 group 中已分配目录 inode 数；该关系也在离线磁盘检查中独立验证。
-- 源码路径：`ext4_fc_replay_create()` 重放 directory `CREAT` 时调用 `ext4_mark_inode_used()`、初始化 `.`/`..` 并链接目录，见 [`fast_commit.c:1652`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/fast_commit.c#L1652) 和 [`fast_commit.c:1666`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/fast_commit.c#L1666)。[`ialloc.c:807`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/ialloc.c#L807) 的 `ext4_mark_inode_used()` 设置 inode bitmap 并递减 `bg_free_inodes_count`，但没有检查恢复 inode 的 mode 或增加 `bg_used_dirs_count`。普通 inode 分配路径则在 [`ialloc.c:1291`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/ialloc.c#L1291) 对目录增加 group 目录数。
-- 问题描述：崩溃恢复通过 fast commit 将新目录 inode 和目录项 replay 到文件系统后，该 inode 成为已分配目录，但所属 group descriptor 的 `bg_used_dirs_count` 没有相应增加。随后 mount 初始化的 `s_dirs_counter` 也以少计后的 group descriptor 求和为来源；稳定 `R-UG` 检查会发现它与 inode mode 扫描不符。
-- 自然触发与证据：负载先建立全提交基线，再执行 `mkdir child`，在新目录内创建文件并 `fsync()`，host 随即硬停止 VM；第二次 mount 执行 fast-commit replay。ext4 标准 trace 明确记录 `tag 3 (EXT4_FC_TAG_CREAT), ino 14`，checker trace 显示目录 inode 14 被 replay claim 并初始化。重启后的 syscall 验证目录及文件可见。稳定内存快照报告 group 0 `bg_used_dirs_count=3`、inode mode scan `=4`；同一镜像离线 checker 得到 `descriptor_dirs=3`、`inode_dirs=4`，`e2fsck -fn` 报 `Directories count wrong for group #0 (3, counted=4)`，退出码 4。没有使用 fault injection。
-- 主线状态：审计时从 torvalds/linux `master` 获取的 HEAD 为 `0fcb05b72344f40806cbe810de8872f1698bf053`（2026-10-14）。该版本 `fs/ext4/ialloc.c:761` 的 `ext4_mark_inode_used()` 仍只减少 free inode 计数，没有增加 used directory 计数；`fs/ext4/fast_commit.c:2031-2078` 的 `ext4_fc_replay_create()` 也没有补做该更新，故该具体问题在检查的主线 HEAD 中尚未修复。
-- 证据：完整分析报告见 [`FAST-COMMIT-DIR-COUNT-FINDING.md`](experiments/ext4-counter-trace/FAST-COMMIT-DIR-COUNT-FINDING.md)；复现规则由 [`analyze-fc-dir-count.py`](experiments/ext4-counter-trace/scripts/analyze-fc-dir-count.py) 验证。原始运行目录已按清理要求移除。该 replay 同时观察到 directory link-count 的独立差异；本条只按 `R-UG` 计为一个 finding，不将同一触发链拆成多个漏洞。
 
 ### inode eviction 失败后 bitmap 未释放（降级：保守恢复语义）
 
@@ -96,6 +85,9 @@ ordered 模式 20 秒、60 秒和 `data=journal` 30 秒的普通 syscall workloa
 - 问题描述：group extend 在新块尚未成功发布到 bitmap/descriptor 时已增加总容量和空闲计数。真实错误返回后，superblock 与该 group 的有效 bitmap 不一致。
 - 当前主证据（真实块层 EIO，2026-11-02）：QEMU `blkdebug` 让 guest 对 sector 72 的 group 0 block-bitmap READ 实际收到 `EIO`；`EXT4_IOC_GROUP_EXTEND` 返回 `EIO` 并正常卸载，`e2fsck -fn` 报 blocks 16,384–19,999 的 bitmap 差异和 free-block count 错误。guest、离线检查和 QEMU 命令见 [`PHYSICAL-IO-CORE-20261102.md`](experiments/ext4-source-fault-study/PHYSICAL-IO-CORE-20261102.md#结果)。此前 `ext4_mb_load_buddy()` 调用结果边界注入仍保留为 caller-path 语义复核，不作为块设备确实发生读错误的证据。
 - 主线状态：torvalds/linux HEAD `32c52ec87d6245ee2d12ed5dd509e40062939b50` 的 `fs/ext4/resize.c` 仍先改 superblock 计数、再调用 `ext4_group_add_blocks()`，失败出口没有回滚，未修复。
+- 本地修复与验证（2026-12-03）：v2 使用 resize 专用 validity check，先 dirty bitmap/descriptor，成功后再发布容量；free-block count 从 allocator counter 取值。真实 QEMU `blkdebug` block-bitmap READ `EIO` 的 plain-kernel 矩阵为 10/10，fault 容量回到 12000，`e2fsck -fn` rc=0 且无 bitmap differences。真实 JBD2 abort 的 v1/v2 后期错误对照为 5/5：v1 allocator/superblock paths 均留下 free-count mismatch，v1 `errors=remount-ro` READ EIO 留下 16000 容量和 bitmap difference；v2 两个 abort cases 均保留 12000、`e2fsck -fn` rc=0 且无 bitmap/free-count mismatch。完整 patch、log 和边界见 [`submissions/group-extend/`](submissions/group-extend/README.md)。
+- v1 收到 Sashiko AI 自动审查的 2 项 Medium 和 1 项 Low：指出错误处理可能在回滚前提交 superblock、bitmap/allocator 更新后的局部回滚不完整，以及 free-count 无锁采样。v2 不再采用入口快照回滚，而是让 resize 专用路径在 bitmap/descriptor 更新后发布容量；保留普通 `ext4_group_add_blocks()` 路径不变。
+- v2（2026-12-03）在 plain kernel 上通过 10/10 场景矩阵（journal/no-journal、两种 errors 策略、1 KiB group extend、4 KiB resize、真实 bitmap READ EIO）；5/5 对照使用 test-only hooks 调用真实 `jbd2_journal_abort()`，并覆盖 v1 的 free-count/过早容量持久化问题。v2 的两条 late-abort case 均保留旧容量且离线检查干净。汇总见 [`submissions/group-extend/README.md`](submissions/group-extend/README.md)。
 
 ### group add 失败后 resize 元数据越过尚未发布的文件系统容量（条件性源码语义 finding）
 
@@ -114,13 +106,15 @@ ordered 模式 20 秒、60 秒和 `data=journal` 30 秒的普通 syscall workloa
 - 当前主证据（真实块层 EIO，2026-11-02）：sector 352 READ 错误命中 `ext4_rmdir:3391`；`rmdir()` 返回 `EIO` 并正常卸载。离线 `e2fsck -fn` 报 unconnected directory、inode 50 link count 2 应为 1，parent inode 48 仍保留多出的 link count。guest 和离线检查见 [`rmdir-serial.log`](experiments/ext4-source-fault-study/results/physical-io-core-rmdir-real-eio-repeat-20261102/rmdir-serial.log) 与 [`rmdir-disk0-e2fsck.log`](experiments/ext4-source-fault-study/results/physical-io-core-rmdir-real-eio-repeat-20261102/rmdir-disk0-e2fsck.log)。2026-11-01 的 `-ENOMEM` 调用边界注入另行验证了该 caller 错误出口；它不声称实际发生内存耗尽。
 - 主线状态：torvalds/linux HEAD `32c52ec87d6245ee2d12ed5dd509e40062939b50` 的 `fs/ext4/namei.c` 保持相同操作顺序，错误出口未回滚 parent `i_nlink`；未修复。
 
-### __ext4_unlink() inode-table READ EIO：已认可、已修复
+### __ext4_unlink() inode-table READ EIO：已认可、已获 Reviewed-by（v4）
 
 - 公式：`R-LINK`。旧路径删除目录项后，父 inode-table READ `EIO` 使错误出口提前返回，目标 `nlink` 未递减。
-- 最终修复：v2 在删除目录项前预留父 inode 和目标 inode 的 inode-table buffer/journal write access，失败时保留名字。
+- 最终修复（v4，2026-11-18）：先预留目标 inode 的 inode-table buffer/journal write access；需要删除目录项时，在 `!skip_remove_dentry` 分支内再预留父 inode，失败时保留名字。v4 相对 v3 只恢复被漏掉的 `Signed-off-by`，代码无变化；v3 按 Jan Kara 建议把父 inode 预留移入该分支。
+- 版本时间线与提交记录见 [`submissions/unlink/README.md`](submissions/unlink/README.md)；v4 的 Message-ID 为 `tencent_D2DD501AA53948B131F7FD6358E036A4E70A@qq.com`。v4 于 2026-11-19 获得 Jan Kara 的 `Reviewed-by`；截至 2026-12-02 未见合入记录。评审邮件见 [`submissions/unlink/reviews/jan-kara-20261119.eml`](submissions/unlink/reviews/jan-kara-20261119.eml)。
+- 评审边界：Jan Kara 同时指出，更多 `ext4_mark_inode_dirty()` 调用在 `ENOMEM`/`EIO` 下的错误恢复存在同类问题，但不希望在每个调用点复制本补丁的显式提前查 bh 写法；他准备与 Ted 讨论更通用的处理方式。后续同类缺陷应引用该结论，不要把本补丁模式机械推广到所有调用点。
 - 主线 Linux 7.4-rc3 的匹配对照：未修复组卸载后无 `/p/file`、inode 2064 `Links: 1`，fsck 报 unattached；修复组返回同一 `EIO`，名字保留且 fsck 通过。两组无故障对照均通过。
 - 未修复组 journal abort 探针 0 次命中，unlink 的 TID 3 正常 stop 并完成 commit。
-- 最终补丁、原始日志、离线检查、构建和复现工具统一见 [最终报告](experiments/ext4-source-fault-study/UNLINK-FINAL.md)。
+- 最终补丁、原始日志、离线检查、构建和复现工具见 [历史最终报告](submissions/unlink/UNLINK-FINAL.md)（该报告写于 v2 阶段；v3/v4 的代码顺序变化见 [`submissions/unlink/README.md`](submissions/unlink/README.md)）。
 
 ### rename 错误出口源/目标目录项与 inode nlink 不一致（条件性源码语义 finding）
 
@@ -151,7 +145,7 @@ ordered 模式 20 秒、60 秒和 `data=journal` 30 秒的普通 syscall workloa
 
 ## 2026-11-01 源码语义错误注入复核
 
-本节逐项复核核心公式范围内除 fast-commit 外的候选。使用 Linux 6.12.1 ext4/JBD2
+本节逐项复核核心公式范围内的候选。使用 Linux 6.12.1 ext4/JBD2
 源码和一次性、operation-specific 注入器；每项都核对调用点、允许的 errno、实际执行的
 错误分支和正常卸载后的磁盘状态。实验没有调用 `EXT4_IOC_SHUTDOWN`，也没有新增
 `ext4_force_shutdown()`。
@@ -183,77 +177,11 @@ group add 的写 EIO 触发 JBD2 abort，不能替代其 `-ENOMEM` 分配失败�
 
 因此本轮不是“所有注入都证明漏洞”：确认 6 类持久化缺陷（其中 5 类违反核心容量/命名空间计数后置条件，group add 是 failed-resize metadata defect）；rename 的 `-ENOSPC` 合法返回值替代是同一链接计数缺陷的另一条已复现 caller path，不证明真实 credit exhaustion，也不另计根因。eviction、orphan-file 和 xattr 不进入缺陷计数。完整注入实现、构建命令和运行说明见 [`ext4-source-fault-study/README.md`](experiments/ext4-source-fault-study/README.md)。
 
-## 2026-12-01 运行时复现：EA 引用泄漏、dirtyclusters 双重递减、chmod ACL/mode 分裂
+## 2026-12-01 运行时复现：chmod ACL/mode 分裂
 
-本节三项都在 Linux 6.12.1 + 项目被动插桩内核上完成；复现脚本位于
-[`experiments/ext4-audit-repro/`](experiments/ext4-audit-repro/)。所有结论均来自正常卸载后的
-离线 raw 解码或 checker 计数，控制组在同一次运行中给出。
-
-### 缓存 xattr block 复用泄漏 EA inode 引用（已确认，正常路径）
-
-- 公式归属：`EA-INODE-REF`（[`公式.md:586-595`](公式.md)），`r_e=|V_e|`；与 `EA-REF`/`EA-REF-DELTA`
-  （单次 `r(t1)-r(t0)=δ`）区分——每次引用更新本身只 ±1，违反的是“引用总数 = entry 总数”。
-- 源码位置：`ext4_xattr_block_set()` 在 [`xattr.c:1916-1922`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L1916)
-  经 `ext4_xattr_inode_lookup_create()` 持有一个引用；缓存命中时在 [`xattr.c:1586-1593`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L1586)
-  再 `inc_ref`。新块路径在 [`xattr.c:2137`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L2137)
-  `inc_ref_all` 后于 [`xattr.c:2141-2150`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L2141)
-  丢掉临时引用；但“缓存块复用”分支 [`xattr.c:2037-2105`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L2037)
-  既不 `inc_ref_all`，也不执行这次 `dec_ref`。成功返回时清理段 [`xattr.c:2190-2203`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L2190)
-  只在 `if (error)` 内回滚引用。
-- 问题描述：文件 A、B 设置同一个需要 EA inode 的大 xattr 值时，B 复用 A 的缓存块；块内只有
-  **1 个** entry，但 `lookup_create` 的临时引用被 `iput()` 静默保留，EA inode 的 refcount 变成 2。
-  删除两个文件后，最后一个 block 引用释放时只对 1 个 entry 执行 `dec_ref_all`
-  （[`xattr.c:1308-1314`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/xattr.c#L1308)），
-  refcount 停在 1、nlink=1 且无条目引用，EA inode 及其数据块永久泄漏。
-- 复现与证据：256 MiB ext4（`-O ea_inode,^orphan_file`），A/B 设置同一个 185 字符名字（`user.` + 180 个 `x`）的 4096 字节
-  xattr，C 用不同值作同轮对照；phase 1 卸载后 offline 解码，phase 2 删除 A/B/C 后卸载。结果：
-  A、B 的 `File ACL` 都是 block 811，`h_refcount=2`、1 个 entry、`e_value_inum=15`；EA inode 15
-  的 `Version=0x00000000:00000002`。删除后 EA inode 15 仍分配（`Links=1`、`Version=1`、无 dtime），
-  对照 EA inode 16 已释放（`Links=0`、dtime 置位）。`e2fsck -fn` 返回 **4**，报告
-  `普通文件系统 inode 15 被设置了 EA_INODE 标志` 与 `独立的 inode 15 ... 连接到 /lost+found？否`。
-  见 [`report.json`](experiments/ext4-audit-repro/runs/f1-20261201-011213/report.json)、
-  [`fsck.txt`](experiments/ext4-audit-repro/runs/f1-20261201-011213/fsck.txt)。
-- 主线状态：上游 `180354ab292f`（"ext4: drop extra ea_inode ref in cached-block reuse path"，
-  2026-09-16）按 `ea_inode && !(bs->bh && s->base == bs->bh->b_data)` 补上 `dec_ref`；6.12.1 可见此泄漏。
-  但该提交**不在**本地 torvalds 7.4 快照 `d135ab453a7400`（2026-10-26）中：该快照
-  `ext4_xattr_block_set()` 的缓存复用分支仍没有这次 `dec_ref`，因此本清单对照的主线快照
-  不能视为已修复。该问题此前只作为 syscall-only 扩展不变量提及，未列入本清单的已确认 finding。
-- 去重：与“共享 xattr block 引用计数未递减”（`XATTR-REF`，release write-access 失败）和
-  “EA inode 容器释放 iget 失败”（`EA-REF-DELTA` 旧模型）的源码路径、对象和错误出口均不同。
-
-### mballoc dirty-metadata 失败后 s_dirtyclusters_counter 双重递减（条件性 caller-lift finding）
-
-- 公式归属：`R-DELALLOC`（[`公式.md:549-560`](公式.md)）：
-  `percpu_counter_sum(s_dirtyclusters_counter) = Σ max(i_reserved_data_blocks,0)`，并要求计数非负。
-- 源码位置：非 delalloc 分配在 [`balloc.c:668-676`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/balloc.c#L668)
-  先把 `reserv_clstrs` 加到同一个 `s_dirtyclusters_counter`；`ext4_mb_mark_diskspace_used()`
-  在 [`mballoc.c:4133-4152`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/mballoc.c#L4133)
-  于 `err && changed != 0` 时仍减一次 freeclusters/dirtyclusters 并返回错误；
-  `ext4_mb_new_blocks()` 在 [`mballoc.c:6235-6271`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/mballoc.c#L6235)
-  的 `!ar->len` 出口再减一次 dirtyclusters。
-- 问题描述：`ext4_mb_mark_context()` 已改位图/group descriptor/flex 计数后，第二次
-  `ext4_handle_dirty_metadata()` 失败；`changed` 仍为 `len`，于是 reservation 被释放两次，
-  `s_dirtyclusters_counter` 低于 inode reservation 总和，checker 两次比较均违例，违反 `R-DELALLOC`。
-- 复现与证据：新增 site 592 于 pristine `mballoc.c:4069`（`ext4_mb_mark_context()` 内的
-  `ext4_handle_dirty_metadata(handle, NULL, gdp_bh)`），caller-lift 返回 `-EIO`；EFI 计划
-  `call=0 site=592 occurrence=1`。trace 显示 `eligible=1 allowed=1 injected=1 result=-5`，
-  `mkdir` 返回 `EIO`，无 `EXT4_ERROR_FS`、无 journal abort，稳定快照 `valid`。checker 的
-  `model_delalloc_global_reservation_violations=2`（2 次检查均违例）。正常卸载后
-  `e2fsck -fn` 返回 **4**：`Block bitmap differences: -2501`（block 2501 在 bitmap 中为 used，
-  但无任何 inode 引用；控制组该块由新建目录 inode 1213 引用，`e2fsck` 返回 0）。见
-  [`verdict.json`](experiments/ext4-counter-trace-fault-injection/results/repro-mkdir-efi-f4/verdict.json)、
-  [`trace.txt`](experiments/ext4-counter-trace-fault-injection/results/repro-mkdir-efi-f4/fault/trace.txt)、
-  [`invariant_summary.txt`](experiments/ext4-counter-trace-fault-injection/results/repro-mkdir-efi-f4/fault/invariant_summary.txt)、
-  [`e2fsck.txt`](experiments/ext4-counter-trace-fault-injection/results/repro-mkdir-efi-f4/fault/e2fsck.txt)。
-- 归因边界：caller-lift 只替代一次 `ext4_handle_dirty_metadata()` 的返回值，**没有执行 jbd2 的
-  失败/abort 路径**；因此 `s_dirtyclusters_counter` 双重递减和“失败分配遗留 bitmap 位”都是
-  调用者在非 abort 错误返回值下的处理结果，不声称该持久块泄漏可自然触发。真实
-  `jbd2_journal_dirty_metadata()` 失败会 abort 并回滚事务。上游 `94a8cea54cd9`
-  （"ext4: fix dirtyclusters double decrement on fs shutdown"，2026-01-19）删除了内层减计数；
-  本地 7.4 快照已包含该提交（`ext4_mb_mark_diskspace_used(ac, handle)`，内层减计数已删除），
-  但没有覆盖 caller-lift 下遗留的 bitmap 位；该位在 6.12.1 的错误出口仍不复位。
-- 去重：本清单原有的 group extend/group add、eviction、orphan-file 条目均不涉及
-  `s_dirtyclusters_counter` 或 mballoc 的 dirty-metadata 出口。
+本节在 Linux 6.12.1 + 项目被动插桩内核上完成；复现脚本位于
+[`experiments/ext4-audit-repro/`](experiments/ext4-audit-repro/)。结论来自正常卸载后的
+离线 raw 解码，控制组在同一次运行中给出。
 
 ### chmod 的 ACL 重写失败后新 mode 已持久化（已确认，自然 ENOSPC）
 
@@ -287,6 +215,35 @@ group add 的写 EIO 触发 JBD2 abort，不能替代其 `-ENOMEM` 分配失败�
   `ext4_set_acl()` 内部“先改 mode 再写 xattr”的顺序；2023 年 `5d1f903f75a8` 只阻止 symlink
   的 mode 变更；检索到的 2025 年 `ext4_setattr()` 错误处理重构补丁也保持
   `setattr_copy/mark_inode_dirty` 在 `posix_acl_chmod()` 之前。
+- 本地修复与验证（2026-12-02）：`posix_acl_chmod()` 失败时恢复进入
+  `ext4_setattr()` 时的旧 mode 并重新 mark dirty。自然 ENOSPC 场景在
+  **Linux 7.4-rc3** 和 6.12.1 上复现：修复前 A mode 0700、ACL mask r-x；
+  修复后 A mode 回到 0650、ACL mask r-x，B 控制组一致，`e2fsck -fn` 均通过。
+  补丁、证据和复现命令见 [`submissions/acl-mode/`](submissions/acl-mode/README.md)。
+- v2（2026-12-02）：sashiko review 指出，恢复整个 `old_mode` 会在
+  `chown()`/`truncate()` 已把 `S_ISUID`/`S_ISGID` 清掉后重新打开这些位。
+  v2 利用 `notify_change()` 保留给 `->setattr` 的 `ATTR_KILL_SUID`/`SGID`，
+  只保留 new mode 中已经清除的 suid/sgid。真实 blkdebug EIO 验证：setuid
+  文件 A（04650）+ `truncate` 失败时，v1 恢复为 04650（suid=true），v2 为
+  0650（suid=false），ACL block 不变，`e2fsck -fn` rc=0。
+- v3（2026-12-03）：后续 review 指出 NFS SETATTR 同时改 owner+mode 时
+  `nfsd_sanitize_attrs()` 直接清 `ia_mode` 的 setid 位，不设置
+  `ATTR_KILL_*`，因此 v2 仍会漏掉该路径。v3 改为
+  `old_mode & (inode->i_mode | ~(S_ISUID | S_ISGID))`：旧权限位恢复，
+  setid 位只有新旧都为 1 才保留。真实 blkdebug EIO 验证：setuid 04650 和
+  setgid 02650 在 `truncate()` 失败后都变为 0650（对应 setid 保持清除），
+  remount 后 `stat` 为 650；普通 `chmod 0700` ENOSPC 仍回到 0650。
+  v3 同时明确：错误可能发生在 ACL xattr 已部分修改之后，补丁只保证
+  mode 回滚，不保证 ACL 一定回到旧值。
+- v4（2026-12-03）：复核发现 v3 的无条件 old/new setid 交集也会改变失败的
+  mode-only `chmod` 语义：若原 mode 是 04650 且请求 chmod 清掉 SUID，ACL
+  更新失败后 v3 仍留下 0650。v4 仅在 `ATTR_KILL_*` 或 `ATTR_UID/GID` 同时
+  出现时保留当前 mode 中被清除的 setid 位；这样覆盖 VFS 清位与 NFS
+  `nfsd_sanitize_attrs()`，mode-only 失败则完整恢复 old mode。Linux 7.4-rc3
+  测试：0650 与 04650 文件的共享 ACL chmod ENOSPC 均恢复原 mode；SUID/SGID
+  文件的 truncate ACL-block EIO 仍为 0650；e2fsck 均 rc=0。详见
+  [`submissions/acl-mode/README.md`](submissions/acl-mode/README.md) 和
+  [`v4 patch`](submissions/acl-mode/patches/v4-0001-ext4-restore-the-old-mode-if-the-ACL-update-fails.patch)。
 - 去重：本清单无 ACL/mode 条目，与 xattr 引用计数类 finding 无关。
 
 ## 旧 checker 的附加计数模型
@@ -312,9 +269,11 @@ group add 的写 EIO 触发 JBD2 abort，不能替代其 `-ENOMEM` 分配失败�
 
 ### extent tree 增深后 `i_blocks` 多计不可达元数据块
 
-- 审阅修订 v2（2026-11-10）：按 Jan Kara 的意见，统一回收 `sb_getblk_gfp()`、`ext4_journal_get_create_access()`、`ext4_handle_dirty_metadata()` 三处失败时尚未接入树的新块；接入树后的 inode dirty 错误不释放该块。三个独立 caller 边界注入的修复前后对照均通过：未修复版各泄漏 7 块，修复版均无泄漏、正常卸载后 fsck=0，且重试、正常增深与截断通过。这不模拟真实 journal abort。正式 `[PATCH v2]`、验证证据和提交命令见 [v2 报告](experiments/ext4-source-fault-study/EXTENT-GROW-ERRORS-V2-20261110.md)。
+- 审阅修订 v2（2026-11-10）：按 Jan Kara 的意见，统一回收 `sb_getblk_gfp()`、`ext4_journal_get_create_access()`、`ext4_handle_dirty_metadata()` 三处失败时尚未接入树的新块；接入树后的 inode dirty 错误不释放该块。三个独立 caller 边界注入的修复前后对照均通过：未修复版各泄漏 7 块，修复版均无泄漏、正常卸载后 fsck=0，且重试、正常增深与截断通过。这不模拟真实 journal abort。正式 `[PATCH v2]`、验证证据和提交命令见 [v2 报告](submissions/extent-grow/EXTENT-GROW-ERRORS-V2-20261110.md)；版本时间线与 Message-ID 见 [`submissions/extent-grow/README.md`](submissions/extent-grow/README.md)。
 
-- 本地修复与验证（2026-11-10）：`sb_getblk_gfp()` 返回 NULL 时通过 `ext4_free_blocks(..., EXT4_FREE_BLOCKS_METADATA)` 回收尚未接入树的新块并撤销记账。原版 Linux 6.12.1 在无 checker 的精确 caller 错误路径注入下复现 7 个 `40 != 32` inode 和 7 个 bitmap 孤块；相同输入的修复版仍返回 `ENOMEM`，但 inode 均为 32，正常卸载后的 `e2fsck -fn` 返回 0，失败后重试、正常增深和截断也通过。注入验证不代表 helper 内部真实发生内存耗尽。独立补丁和历史证据见 [最终 v2 验证报告](experiments/ext4-source-fault-study/EXTENT-GROW-ERRORS-V2-20261110.md)。
+- 上游状态（2026-11-11）：Jan Kara 对 v2 给出 `Reviewed-by`；截至 2026-12-02 未见合入记录。评审邮件见 [`submissions/extent-grow/reviews/jan-kara-20261111.eml`](submissions/extent-grow/reviews/jan-kara-20261111.eml)。
+
+- 本地修复与验证（2026-11-10）：`sb_getblk_gfp()` 返回 NULL 时通过 `ext4_free_blocks(..., EXT4_FREE_BLOCKS_METADATA)` 回收尚未接入树的新块并撤销记账。原版 Linux 6.12.1 在无 checker 的精确 caller 错误路径注入下复现 7 个 `40 != 32` inode 和 7 个 bitmap 孤块；相同输入的修复版仍返回 `ENOMEM`，但 inode 均为 32，正常卸载后的 `e2fsck -fn` 返回 0，失败后重试、正常增深和截断也通过。注入验证不代表 helper 内部真实发生内存耗尽。独立补丁和历史证据见 [最终 v2 验证报告](submissions/extent-grow/EXTENT-GROW-ERRORS-V2-20261110.md)。
 - 公式归属：旧模型 `extent_blocks`，不属于核心公式。
 - 源码位置：[`extents.c:1334`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/extents.c#L1334) 的 `sb_getblk_gfp()` 调用失败时；`ext4_new_meta_blocks()` 已在 [`extents.c:1329`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/extents.c#L1329) 分配并计费了块，但错误返回后块不会被释放。独立遍历可达 extent 并比较 `i_blocks` 的 checker 在 [`checker.c:956`](kernel/linux-6.12.1/fs/ext4/checker.c#L956)。
 - 问题描述：`ext4_ext_grow_indepth()` 中 metadata block 分配已计入 inode block accounting（dquot），但 `sb_getblk_gfp()` 返回 NULL 时，函数直接返回 `-ENOMEM` 不释放已分配的块。新 extent root/index 未发布，出错返回后计费块不可从 extent tree 到达，造成 `i_blocks` 高于实际可达块数。
@@ -333,30 +292,16 @@ group add 的写 EIO 触发 JBD2 abort，不能替代其 `-ENOMEM` 分配失败�
 - 复现方式与结果：历史 syscall-only 测试通过 `fsetxattr()`/`unlink()` 和自然内存压力触发 `ENOMEM`。旧模型记录 1,410 次检查、150 次违例；典型记录为 `source=xattr_container_release_iget`、预期引用变化 `-1`、实际 `0`、错误 `-ENOMEM`。mode 13 是额外 fault 验证。
 - 错误判据：容器删除使其持有引用数减一；因此同一事务/完成操作中 EA inode reference count 若没有相应减一，等式 `expected_ref_delta=-1, actual_ref_delta=0` 直接显示引用泄漏。
 - 证据边界：历史专用运行材料已清理，保留数字来自清理前 checker 汇总。该旧 checker finding 不应误报成核心公式覆盖。
-
-## 非计数后置条件问题
-
-这些问题不属于 `公式.md` 定义的计数关系。下面保留曾经观察到的 syscall 结果；被清理的 campaign 原始日志不再可供逐条重放。
-
-### inline data 转 extent 失败后旧文件数据丢失（历史已修复）
-
-- 公式归属：非计数数据保留后置条件。
-- 源码位置：当前转换入口 [`inline.c:733`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/inline.c#L733)，转换及分配失败清理在 [`inline.c:567`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/inline.c#L567)；另一目录转换实现及 block mapping 在 [`inline.c:1215`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/inline.c#L1215)。故障注入点 mode 31 在 [`inline.c:642`](https://github.com/torvalds/linux/blob/v6.12.1/fs/ext4/inline.c#L642)。历史 Oops 位于当时源码 `fs/ext4/inline.c:235`。
-- 问题描述：内联数据已销毁、转 extent 分配随后失败时，失败清理未保留原数据，用户写入失败却可能破坏原文件内容。
-- 复现方式与结果：历史普通 `pwrite()`/自然 `ENOSPC` 复现记录了旧数据丢失；mode 31 只验证销毁 inline 数据后分配失败的状态转换。独立 syzkaller 输入 `pwrite64(..., len=0x10f3, offset=0x1ffffffffff)` 还曾触发长度截断导致的 Oops。
-- 错误判据：失败的扩容/转换不能改写操作前已提交的数据；重新读取原文件应与写前字节完全相同。写调用失败而旧内容不可恢复即证明数据保留后置条件被违反。历史 Oops 的根因是长度参数截断，不是计数错误。
-- 状态与边界：上游提交 `227cb4ca5a6502164f850d22aec3104d7888b270`（6.12.y 对应 `5766da2237e539f259aa0e5f3639ae37b44ca458`）将 `ext4_prepare_inline_data()` 长度参数改为 `loff_t`；项目开发树已包含修复，补丁重放、重建和短测通过。原始 Oops/campaign 材料已清理。
-
-## 已修复的非公式历史 Oops
-
-syzkaller 曾以 `pwrite64(fd, buf, 0x10f3, 0x1ffffffffff)` 触发 inline-data 长度溢出。调用经 `ext4_da_write_end()` 进入 `ext4_write_inline_data()`，在旧源码 `fs/ext4/inline.c:235` 命中 `BUG_ON(pos + len > i_inline_size)`。这是 inline 写入问题，与计数探针无关。上游提交 `227cb4ca5a6502164f850d22aec3104d7888b270`（stable 6.12.y 对应 `5766da2237e539f259aa0e5f3639ae37b44ca458`）将 `ext4_prepare_inline_data()` 长度参数从 `unsigned int` 改为 `loff_t`，避免偏移加长度截断，使请求进入已有的 `-ENOSPC` 转换路径。项目开发树包含该修复，补丁重放、重建和修复后短测通过；原始 Oops campaign 和独立调查材料已清理。
+- 2026-12-02 真实块层 EIO 复核：QEMU `blkdebug` 让 guest 对 EA inode 的 inode-table READ 返回 `EIO`；`rm victim` 正常删除目录项，eviction 中 `ext4_xattr_inode_iget()` 失败；正常卸载后 EA inode 2014 仍分配（Links 1、refcount 1、无 dtime），`e2fsck -fn` rc=4 报 EA_INODE 标志和独立 inode。后续不再 arm fault 的 mount 仍未清理，说明泄漏持久化。复现脚本和证据见 [`submissions/ea-container-ref/`](submissions/ea-container-ref/README.md)。
+- 本地修复与验证（2026-12-02）：`ext4_xattr_inode_dec_ref_all()`/`ext4_xattr_release_block()` 传播错误、失败时不释放 container；`ext4_evict_inode()` 在 xattr 清理前把带 xattr 的 inode 加入 orphan list；`ext4_orphan_cleanup()` 在 `errors=continue` 时继续处理 orphan，而不是因 `EXT4_ERROR_FS` 清掉 `s_last_orphan`。在 **Linux 7.4-rc3** 和 6.12.1 上验证：phase2 首次卸载后 `e2fsck -fn` 仍 rc=4（错误状态 + 未完成删除），phase3 恢复 mount 重试后 rc=0，inode 12、EA inode 2014 均 Links 0 + dtime，block 1818 释放。补丁、证据和 phase2/phase3 边界见 [`submissions/ea-container-ref/`](submissions/ea-container-ref/README.md)。
 
 ## 审计证据索引
 
 - 旧 syscall-only 核心公式结果和各压力路径细节保留在本清单对应条目中。该旧批次的总体验证结论为 `observed_mismatches=0`、`namespace_mismatched=0`、离线 bitmap/descriptor 与 `R-UG`/`R-LINK` 检查通过，`e2fsck -fn` 无诊断；2026-11-01 源码语义注入结果见上一节。
 - 自然配额拒绝补测：块和 inode 配额均自然返回 `EDQUOT`，失败出口预期/实际相等，稳定 checker 与离线 fsck 未报错；结果见 inode 分配与 block reservation 对应条目。
 - 旧 EA/extent/reservation 附加模型、测试和现存证据继续保留；部分历史运行目录此前已清理，具体边界见各条目。
-- 2026-12-01 三项运行时复现的证据分别位于 [`experiments/ext4-audit-repro/runs/`](experiments/ext4-audit-repro/runs)（EA 引用泄漏、chmod ACL/mode）与 [`repro-mkdir-efi-f4`](experiments/ext4-counter-trace-fault-injection/results/repro-mkdir-efi-f4)（R-DELALLOC caller-lift）；复现脚本为 [`run_f1.py`](experiments/ext4-audit-repro/run_f1.py)、[`run_f11.py`](experiments/ext4-audit-repro/run_f11.py) 和 `repro-inventory.py mkdir --carrier efi --site 592`。
+- 2026-12-01 R-ACL-MODE 运行时复现的证据位于 [`experiments/ext4-audit-repro/runs/`](experiments/ext4-audit-repro/runs)，复现脚本为 [`run_f11.py`](experiments/ext4-audit-repro/run_f11.py)。
+- 上游提交记录集中在 [`submissions/`](submissions/README.md)：`__ext4_unlink()`（最新 v4）与 extent 增深（最新 v2），包含版本时间线、Message-ID、补丁和本地内核分支。
 
 ## 2026-10-26 旧定点错误注入复核（项目既有框架）
 
@@ -428,10 +373,7 @@ tag 对同一 inode 再次进入 claim 并完成更新。`fc-verify`、重挂载
 ### 88 个错误注入 hook 的源码语义复核
 
 `experiments/ext4-counter-trace/fault-errno-catalog.json` 中的 88 个操作逐项与 enum、运行时
-名称解析和 ext4 C 调用点对应复核。当前落点中需要特别区分的是：inline 写入 hook 覆盖两个
-`ext4_block_write_begin()` 调用点，journaled 转换在 hook 前已销毁 inline 表示，delayed-
-allocation 转换则保留 inline 表示；两个路径都在 block mapping 准备前返回，清理流程不同。
-catalog 和注入计划已按这两个源码分支修订。mkdir child/parent dirty hook 只落在
+名称解析和 ext4 C 调用点对应复核。mkdir child/parent dirty hook 只落在
 `ext4_mkdir()` 中对应的显式 inode-dirty 阶段；group-add descriptor-access hook 不再覆盖
 superblock buffer。fast-commit hook 则在 `ext4_read_inode_bitmap()` 前返回。其余 hook 均按
 catalog 所列的 helper 返回边界、errno 来源和调用者错误处理解释；命中只证明注入的错误

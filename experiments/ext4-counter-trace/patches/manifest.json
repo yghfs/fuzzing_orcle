@@ -1,6 +1,6 @@
 {
   "patch": "0001-counter-trace-core-and-probes.patch",
-  "sha256": "da0f8a52045944775d0fbded44dcecea1fdb450282a81ab667221ec9b43702dd",
+  "sha256": "aef6800128275d2cb4a2483b83d0f836718d86d5fc60c027f6583a352e71ebab",
   "replay_verified": true,
   "files": [
     {
@@ -26,7 +26,7 @@
     {
       "path": "fs/ext4/counter_models.c",
       "before_sha256": null,
-      "after_sha256": "5aa1aef7596f9de965b30b76a37973364753e262169bcceb7edd4ea9637dcda4"
+      "after_sha256": "6a03731bc9e0d25b469354e728469b39fcb433935906c07c94d9dd3c0ce5c77a"
     },
     {
       "path": "fs/ext4/counter_relations.c",
@@ -46,7 +46,7 @@
     {
       "path": "fs/ext4/ext4.h",
       "before_sha256": "3a3cdc0439c0c828176bd9f6bc5f25b041f273de29ee0b53c3970716052f114e",
-      "after_sha256": "72a8731520b78dbd22606a21825e7ccc73ff9bf8f2ff01256ec8af5479892d34"
+      "after_sha256": "4d7365e883b97b23093d1b725666fbdded8ea853279759e789f4569bf1dbcf67"
     },
     {
       "path": "fs/ext4/ext4_jbd2.c",
@@ -96,7 +96,7 @@
     {
       "path": "fs/ext4/inline.c",
       "before_sha256": "9891b0f71c4bd48461a0b54520448938bb8a1a6e9e00218c61e3425c25042e96",
-      "after_sha256": "7fbf4f360189614f32339b0bb221a7c44a51fbfebbdf5fb9c4b3719763ac8955"
+      "after_sha256": "139cd815299226357f20b4b1a4d1cc41cbf742e33f0975948e21ad582cca1b17"
     },
     {
       "path": "fs/ext4/inode.c",

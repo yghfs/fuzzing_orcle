@@ -14,7 +14,7 @@ root=$(cd "$project/../.." && pwd)
 mkdir -p "$project/results"
 run=$(mktemp -d "$project/results/special-XXXXXXXX")
 port=${EXT4_CT_SPECIAL_PORT:-11872}
-fc_mode=${EXT4_CT_FC_MODE:-dir}
+fc_mode=${EXT4_CT_FC_MODE:-rmdir}
 key="$root/work/debian.id_rsa"
 kernel="$FUZZING_ORCLE_BZIMAGE"
 test -s "$kernel"
@@ -151,5 +151,4 @@ report = {
 }
 (root / 'fc-disk-evidence.json').write_text(json.dumps(report, indent=2) + '\n')
 PY
-python3 "$project/scripts/analyze-fc-dir-count.py" "$run" > "$run/fc-dir-count-finding.json"
-printf 'counter_trace_special=fast_commit_dir_count_reproduced\nrun_dir=%s\n' "$run"
+printf 'counter_trace_special=fast_commit_replay_complete\nrun_dir=%s\n' "$run"

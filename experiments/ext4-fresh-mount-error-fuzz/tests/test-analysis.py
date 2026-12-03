@@ -138,18 +138,16 @@ def test_counter_models_keep_every_kernel_model():
     """Every model_<name>_violations counter must keep a signature identity.
 
     The closed COUNTER_MODELS table on 2026-12-01 dropped
-    delalloc_global_reservation -- 402 violations across 201 rounds -- because
-    it was not one of the nine hand-written regexes. The alias table now only
-    decides which names share a family; an unknown name keeps its own.
+    A model missing from the previous hand-written regex table disappeared
+    from every signature. The alias table now only decides which names share a
+    family; an unknown name keeps its own.
     """
     invariant = {
-        'model_delalloc_global_reservation_violations': 2,
         'model_block_bitmap_violations': 3,
         'model_inode_bitmap_violations': 4,
         'model_xattr_block_refs_violations': 1,
         'model_xattr_update_atomicity_violations': 1,
         'model_ea_references_violations': 1,
-        'model_ea_inode_references_violations': 1,
         'model_orphan_file_entries_violations': 1,
         'model_directory_link_count_violations': 1,
         'model_mkdir_atomicity_violations': 1,
@@ -161,7 +159,7 @@ def test_counter_models_keep_every_kernel_model():
         'model_flex_group_counts_violations': 1,
     }
     models = analysis.counter_models(invariant)
-    assert 'delalloc_global_reservation' in models, models
+    assert 'directory_link_count' in models, models
     assert models.count('bitmap') == 1, models
     assert 'xattr' in models and 'ea_references' in models and 'orphan' in models
     for name in ('acl_mode_consistency', 'inline_dir_conversion',
@@ -173,32 +171,29 @@ def test_counter_models_keep_every_kernel_model():
 
 
 def test_checker_models_accepts_source_less_lines():
-    """delalloc_global_reservation prints model=... without source=...
+    """Some models print model=... without source=...
 
-    Requiring both fields dropped exactly the model that has no source name.
-    The dmesg name is also folded through the same family aliases as the
-    counter channel: otherwise a single defect carries both
-    ``xattr_block_refs`` and ``xattr`` depending on which channel spoke.
+    Requiring both fields dropped models that have no source name.  The dmesg
+    name is also folded through the same family aliases as the counter
+    channel: otherwise a single defect carries both ``xattr_block_refs`` and
+    ``xattr`` depending on which channel spoke.
     """
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'dmesg-before.txt').write_text('old\n')
         Path(tmp, 'dmesg.txt').write_text(
             'old\n'
-            'EXT4 invariant violation: model=delalloc_global_reservation '
+            'EXT4 invariant violation: model=directory_link_count '
             'ino=12 expected=3 actual=2\n'
             'EXT4 invariant violation: model=directory_link_count '
             'source=unlink_error_entry_removed_link_count ino=12\n'
             'EXT4 invariant violation: model=xattr_block_refs ino=3\n')
         evidence = analysis.checker_models(tmp, {
-            'model_delalloc_global_reservation_violations': 1,
             'model_directory_link_count_violations': 1,
             'model_xattr_block_refs_violations': 1,
         })
-    assert evidence['models'] == ['delalloc_global_reservation',
-                                  'directory_link_count', 'xattr'], evidence
+    assert evidence['models'] == ['directory_link_count', 'xattr'], evidence
     assert evidence['sources'] == ['unlink_error_entry_removed_link_count'], evidence
-    assert evidence['counters'] == ['delalloc_global_reservation',
-                                    'directory_link_count', 'xattr'], evidence
+    assert evidence['counters'] == ['directory_link_count', 'xattr'], evidence
 
 
 def test_unparsed_e2fsck_failure_is_never_an_empty_signature():

@@ -207,18 +207,15 @@ def e2fsck_evidence(round_dir):
 # ``xattr``, ``ea_references``, ``orphan``); a name with no alias keeps its own
 # identity. It is deliberately not a closed list -- a model added to
 # counter_models.c must not silently disappear from every signature, which is
-# exactly what happened to ``delalloc_global_reservation`` (402 violations in
-# 201 rounds of the 2026-12-01 campaign) under the previous hand-written
-# regex table.
+# exactly what happened to a model that was missing from a previous
+# hand-written regex table.
 COUNTER_MODEL_ALIASES = {
     'inode_bitmap': 'bitmap',
     'block_bitmap': 'bitmap',
     'xattr_block_refs': 'xattr',
     'xattr_update_atomicity': 'xattr',
     'ea_references': 'ea_references',
-    'ea_inode_references': 'ea_references',
     'orphan_file_entries': 'orphan',
-    'inline_data': 'inline_data',
 }
 COUNTER_MODEL_PREFIXES = (
     ('rename_', 'rename'),
@@ -280,9 +277,8 @@ def checker_models(round_dir, invariant=None):
     for line in current:
         if line in previous:
             continue
-        # ``source=`` is optional: delalloc_global_reservation prints
-        # ``model=... ino=... expected=... actual=...`` without a source,
-        # and the old regex required both fields, dropping the model name.
+        # ``source=`` is optional: some models print ``model=... ino=...``
+        # without a source, and the old regex required both fields.
         match = re.search(r'EXT4 invariant violation: model=(\w+)(?: source=(\w+))?',
                           line)
         if not match:

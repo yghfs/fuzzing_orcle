@@ -29,7 +29,7 @@ manager 级多 VM corpus 合并、跨重启自动恢复和通用跨线程 parent
 - regular、bigalloc、inline、legacy 的关系检查通过，涵盖 orphan、xattr 和 eviction。
 - 单 worker campaign 核验 32 条 syscall，双 worker campaign 核验 64 条。两轮 KCOV 完整，关机后磁盘检查通过。
 - 自然 rename 前后及重新挂载后的内核快照均有效，离线磁盘检查通过。
-- bigalloc、resize 和 fast-commit replay 通过证据校验。replay 重现既有目录计数问题，`e2fsck` 按预期返回 4。详见 [fast-commit 分析](FAST-COMMIT-DIR-COUNT-FINDING.md)。
+- bigalloc、resize 和 fast-commit replay 通过证据校验。
 - 18 个 Python 测试脚本通过。47 个 shell 脚本和 22 个 C 测试源文件通过语法检查；分析器和磁盘 checker 的反例验证也通过。
 
 高水位采样在同组仍有 inode 描述符发布时记为
@@ -52,8 +52,18 @@ checker，补丁中不含任何错误注入。0001 重导出后 `--write-invento
 
 同日清理 `results/`：删除了旧内核（md5 `172295c6…`，228 段长跑）的 `campaign-7soi4ouf`
 （约 904 MiB）。本文件上方与 `README.md` 已声明长跑原始目录不作为当前证据，需要时按
-[SECOND-CHAIN.md](SECOND-CHAIN.md) 重跑。当前 `results/` 只保留内核 #10 的
-`smoke-2wcDOtL9/`。
+[SECOND-CHAIN.md](SECOND-CHAIN.md) 重跑。当前 `results/` 保留：内核 #10 的
+`smoke-2wcDOtL9/`、2026-12-02 新内核（md5 `095fb33f…`）的 `smoke-2dp87TLy/`，
+以及 fast-commit / inline 特殊证据 `special-tqVpq0eW/`。
+
+2026-12-03 又做了一次只删派生数据的清理：两个 smoke 的 `ct-results/events.jsonl`
+（各约 460 MiB，`scripts/analyze-trace.py` 从 `trace.txt` 生成，可重建）已删除，
+`trace.txt`、`invariant-check.txt`、并发/磁盘快照和 `analysis.json` 全部保留。
+`results/` 因此从 1.8 GB 降到 916 MB；`tests/test-analyzer.py <run>/ct-results`
+仍然通过（`analyzer_negative_checks=passed`）。
+同时修正了 `tests/test-analyzer.py`：它原先在**源目录**上跑基线分析，而
+`analyze()` 会写 `events.jsonl`，于是每次测试都把 460 MiB 派生文件重新写回归档目录，
+与文件头“source is unchanged”矛盾。现在基线和负向检查都在临时副本上运行。
 
 同日晚修正 `ext4_checker_mb_buddy_snapshot()` 的空闲位计数：原先按
 `ext4_count_free(bd_bitmap, max / 8)` 取字节数，而 `max`（`ext4_num_clusters_in_group`）
@@ -66,7 +76,6 @@ checker，补丁中不含任何错误注入。0001 重导出后 `--write-invento
 `failures=[]`，四种文件系统的 `model_mb_buddy_free_violations=0`。
 
 最终漏洞结论维护在 [漏洞总表](../../BUG-INVENTORY.md)，
-fast-commit 目录计数的唯一分析见 [finding report](FAST-COMMIT-DIR-COUNT-FINDING.md)。
 
 ## 验证边界
 

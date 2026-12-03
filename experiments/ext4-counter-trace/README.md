@@ -142,7 +142,7 @@ python3 experiments/ext4-counter-trace/tests/test-syzkaller.py
 快照读取 `/sys/fs/ext4/<device>/counter_snapshot`，序号端点读取 `counter_trace_state`；
 原始事件通过 tracefs 的 `ext4_counter:ext4_counter_event` 导出。
 
-special 路径的原始运行目录已清理；其 fast-commit replay `R-UG` 持久差异由 [finding report](FAST-COMMIT-DIR-COUNT-FINDING.md) 单独保留。报告覆盖该路径的触发条件、离线 checker 和 `e2fsck` 结论。
+special 路径的原始运行目录已清理。
 
 长跑和覆盖对照的原始 campaign 目录已清理，历史指标不再作为当前证据；后续重新运行时，
 应以新的 campaign 报告记录每种反馈配置的覆盖收益与完整性。

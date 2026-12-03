@@ -66,6 +66,9 @@ VM 使用临时根盘 overlay 和两块新 ext4 数据盘，分别验证普通 e
 测试包含创建、写入、目录操作、xattr、truncate、fallocate、fsync，以及非法用户指针引发的
 自然 `copy_from_user` 失败。还检查关闭探针后事件和计数均停止增长、稳定快照以及关机后的
 `e2fsck -fn`。每次运行的原始 trace、统计和核验结果保存在 `results/error-sites-*/`。
+2026-12-03 起只保留 `FINAL-REPRO-MAP.md` 引用的最终内核快照
+`results/error-sites-jy3rkeze/`；更早的两个内核构建（`Q7Kzs0NZ`、`u6qHrrMf`）
+已删除，它们只用于站点清单演进，结论已记录在 `VALIDATION.md` 与地图中。
 
 ## 在 guest 里查看经过的错误点
 

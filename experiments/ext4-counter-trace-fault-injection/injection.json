@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "mode": "formula_gated_program_injection",
-  "base_sites_sha256": "b1af47e96c51c04fbef5daf4c6a8c21da3f4fd3fe4e6292146481c848e5b3648",
-  "patch_sha256": "4194d8aa80e56b678e96e2c3697a4b595ef8454451907a2475afadc327f46498",
+  "base_sites_sha256": "1810e21280993ee53c20c23dbd80e54b30fe0eab6a80f1e27d31ea14d4c95172",
+  "patch_sha256": "3320d2d599d8032c74ae8bc4cb81fbe442cdfe7fce2f96c1024b99ef6f5e4c96",
   "replay_verified": true,
   "inputs": {
     "scripts/configure-injection.py": "9198fcda8d03f1dfcf2558d31a78603d22fb8277617b08958e505662049236c5",
@@ -12,8 +12,8 @@
     "instrumentation/efi.c": "df06a9164fdeeaeb1dab0819246c145a191704b810ab765d9946f26a05667c17"
   },
   "summary": {
-    "observed": 275,
-    "supported": 239,
+    "observed": 274,
+    "supported": 238,
     "stateful_observe_only": 36
   },
   "files": [
@@ -59,8 +59,8 @@
     },
     {
       "path": "fs/ext4/ext4.h",
-      "before": "cd44e48cc4da1618bf72fd79f38e5086061f8d6f8d252204b6955caa03101c13",
-      "after": "16807faa7ff65c45c21962b330aa5b25ef2d99fb6be69bd9b823faf84628014b"
+      "before": "6752b80d2d65719e9a02df5716460b0690eeec5a18a04c92672f0ed9be3c448e",
+      "after": "106ac5438aeda2f70ec29967e3942fc55edd5848b8ca7052824b8560d7f9cb2d"
     },
     {
       "path": "fs/ext4/ext4_jbd2.c",
@@ -114,8 +114,8 @@
     },
     {
       "path": "fs/ext4/inline.c",
-      "before": "944fc3855053231d4152c3c4679b3835069afd70f6b2068b3a5a6836747acc48",
-      "after": "6696768b31bfce95c0f2f2491a93ad42a1199a621a801d1006e1c3a57e67bc72"
+      "before": "f52b1a982cff78c2bee57ec8474b03a4e8363654dba0f98116fe23736c051382",
+      "after": "f2da619a60e87859572de348b719efc7938afc3c2b4b9e163fdf5c411a4b912c"
     },
     {
       "path": "fs/ext4/inode.c",
@@ -129,8 +129,8 @@
     },
     {
       "path": "fs/ext4/mballoc.c",
-      "before": "826e609547a29335dd7d9c38065802026d130cecbd2eb89f1b903f1023f64da7",
-      "after": "024212a2f7856e2049477256427a18c2e8787b824ceac49323e745eaa9ff5444"
+      "before": "c31950d065f7c887c57c527ae68df8403cd26bedd74fdecb76c1286b3b3765ed",
+      "after": "9cec9de3baf72c67a14c21b1d8d0863444ddaea12d411eff07f541d80b898185"
     },
     {
       "path": "fs/ext4/migrate.c",
@@ -2634,15 +2634,6 @@
     {
       "site_id": 591,
       "callee": "ext4_mark_inode_dirty",
-      "supported": true,
-      "failure": "-EIO",
-      "guard": "true",
-      "cleanup": "(void)0",
-      "reason": "skip_call_with_contract_failure"
-    },
-    {
-      "site_id": 592,
-      "callee": "ext4_handle_dirty_metadata",
       "supported": true,
       "failure": "-EIO",
       "guard": "true",

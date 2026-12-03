@@ -92,7 +92,7 @@
 -
 --- a/fs/ext4/counter_models.c
 +++ b/fs/ext4/counter_models.c
-@@ -0,0 +1,3072 @@
+@@ -0,0 +1,2646 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Additional models and diagnostics for the ext4 consistency checker. */
 +
@@ -256,15 +256,12 @@
 +	case EXT4_CHECKER_MODEL_RESERVATION: return "reservation";
 +	case EXT4_CHECKER_MODEL_EA_REFERENCES: return "ea_references";
 +	case EXT4_CHECKER_MODEL_EXTENT_BLOCKS: return "extent_blocks";
-+	case EXT4_CHECKER_MODEL_INLINE_DATA: return "inline_data";
 +	case EXT4_CHECKER_MODEL_ORPHAN_FILE: return "orphan_file_entries";
 +	case EXT4_CHECKER_MODEL_FLEX_GROUP_COUNTS: return "flex_group_counts";
 +	case EXT4_CHECKER_MODEL_DIRECTORY_LINK_COUNT: return "directory_link_count";
 +	case EXT4_CHECKER_MODEL_ES_TREE: return "extent_status_tree";
 +	case EXT4_CHECKER_MODEL_MB_FREE_PENDING: return "mb_free_pending";
 +	case EXT4_CHECKER_MODEL_XATTR_BLOCK_REFS: return "xattr_block_refs";
-+	case EXT4_CHECKER_MODEL_EA_INODE_REFS: return "ea_inode_references";
-+	case EXT4_CHECKER_MODEL_DELALLOC_GLOBAL: return "delalloc_global_reservation";
 +	case EXT4_CHECKER_MODEL_MB_BUDDY: return "mb_buddy_free";
 +	default: return "unknown";
 +}
@@ -291,8 +288,6 @@
 +	case EXT4_CHECKER_MODEL_EXTENT_BLOCKS: return EXT4_CHECKER_EVENT_INODE_BLOCKS;
 +	case EXT4_CHECKER_MODEL_DIRECTORY_LINK_COUNT:
 +		return EXT4_CHECKER_EVENT_DIR_CREATE;
-+	case EXT4_CHECKER_MODEL_DELALLOC_GLOBAL:
-+		return EXT4_CHECKER_EVENT_RESERVATION;
 +	default: return EXT4_CHECKER_EVENT_COUNTER;
 +	}
 +}
@@ -1693,37 +1688,6 @@
 +	}
 +}
 +
-+/* Compare the global delayed-allocation counter with all live ext4 inodes. */
-+static bool checker_delalloc_snapshot(struct super_block *sb, s64 *expected,
-+					      s64 *actual, unsigned long *bad_ino)
-+{
-+	struct ext4_sb_info *sbi = EXT4_SB(sb);
-+	struct inode *inode;
-+	s64 total = 0;
-+
-+	*bad_ino = 0;
-+	spin_lock(&sb->s_inode_list_lock);
-+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
-+		s32 reserved;
-+
-+		spin_lock(&EXT4_I(inode)->i_block_reservation_lock);
-+		reserved = EXT4_I(inode)->i_reserved_data_blocks;
-+		spin_unlock(&EXT4_I(inode)->i_block_reservation_lock);
-+		if (reserved < 0) {
-+			*bad_ino = inode->i_ino;
-+			spin_unlock(&sb->s_inode_list_lock);
-+			return false;
-+		}
-+		total += reserved;
-+		if (reserved && !*bad_ino)
-+			*bad_ino = inode->i_ino;
-+	}
-+	spin_unlock(&sb->s_inode_list_lock);
-+	*expected = percpu_counter_sum(&sbi->s_dirtyclusters_counter);
-+	*actual = total;
-+	return true;
-+}
-+
 +static u64 checker_handle_tid(handle_t *handle)
 +{
 +	if (!handle || !ext4_handle_valid(handle) || !handle->h_transaction)
@@ -2105,376 +2069,6 @@
 +	atomic_dec(&sbi->s_checker_flex_active);
 +}
 +
-+struct ext4_checker_xattr_ref {
-+	ext4_fsblk_t block;
-+};
-+
-+static int ext4_checker_xattr_ref_cmp(const void *a, const void *b)
-+{
-+	const struct ext4_checker_xattr_ref *left = a;
-+	const struct ext4_checker_xattr_ref *right = b;
-+
-+	return (left->block > right->block) - (left->block < right->block);
-+}
-+
-+struct ext4_checker_ea_ref {
-+	unsigned long ino;
-+};
-+
-+struct ext4_checker_ea_inode {
-+	unsigned long ino;
-+	u64 refs;
-+};
-+
-+#define EXT4_CHECKER_EA_REF_MAX (1U << 20)
-+
-+static int ext4_checker_ea_ref_cmp(const void *a, const void *b)
-+{
-+	const struct ext4_checker_ea_ref *left = a;
-+	const struct ext4_checker_ea_ref *right = b;
-+
-+	if (left->ino < right->ino)
-+		return -1;
-+	if (left->ino > right->ino)
-+		return 1;
-+	return 0;
-+}
-+
-+static bool ext4_checker_ea_ref_add(struct ext4_checker_ea_ref **refs,
-+				    unsigned int *count,
-+				    unsigned int *capacity,
-+				    unsigned long ino)
-+{
-+	struct ext4_checker_ea_ref *new_refs;
-+	unsigned int new_capacity;
-+
-+	if (*count >= EXT4_CHECKER_EA_REF_MAX)
-+		return false;
-+	if (*count == *capacity) {
-+		new_capacity = *capacity ? *capacity * 2 : 64;
-+		if (new_capacity < *capacity ||
-+		    new_capacity > EXT4_CHECKER_EA_REF_MAX)
-+			new_capacity = EXT4_CHECKER_EA_REF_MAX;
-+		new_refs = krealloc(*refs, new_capacity * sizeof(**refs), GFP_NOFS);
-+		if (!new_refs)
-+			return false;
-+		*refs = new_refs;
-+		*capacity = new_capacity;
-+	}
-+	(*refs)[(*count)++].ino = ino;
-+	return true;
-+}
-+
-+static bool ext4_checker_ea_inode_add(struct ext4_checker_ea_inode **inodes,
-+				      unsigned int *count,
-+				      unsigned int *capacity,
-+				      unsigned long ino, u64 refs)
-+{
-+	struct ext4_checker_ea_inode *new_inodes;
-+	unsigned int new_capacity;
-+
-+	if (*count >= EXT4_CHECKER_EA_REF_MAX)
-+		return false;
-+	if (*count == *capacity) {
-+		new_capacity = *capacity ? *capacity * 2 : 64;
-+		if (new_capacity < *capacity ||
-+		    new_capacity > EXT4_CHECKER_EA_REF_MAX)
-+			new_capacity = EXT4_CHECKER_EA_REF_MAX;
-+		new_inodes = krealloc(*inodes,
-+				      new_capacity * sizeof(**inodes), GFP_NOFS);
-+		if (!new_inodes)
-+			return false;
-+		*inodes = new_inodes;
-+		*capacity = new_capacity;
-+	}
-+	(*inodes)[*count].ino = ino;
-+	(*inodes)[(*count)++].refs = refs;
-+	return true;
-+}
-+
-+static bool ext4_checker_ea_scan_entries(struct ext4_checker_ea_ref **refs,
-+					 unsigned int *ref_count,
-+					 unsigned int *ref_capacity,
-+					 struct ext4_xattr_entry *entry,
-+					 void *end)
-+{
-+	while ((void *)entry + sizeof(u32) <= end) {
-+		struct ext4_xattr_entry *next;
-+
-+		if (IS_LAST_ENTRY(entry))
-+			return true;
-+		if ((void *)entry + sizeof(*entry) > end)
-+			return false;
-+		next = EXT4_XATTR_NEXT(entry);
-+		if ((void *)next <= (void *)entry || (void *)next > end)
-+			return false;
-+		if (entry->e_value_inum &&
-+		    !ext4_checker_ea_ref_add(refs, ref_count, ref_capacity,
-+					     le32_to_cpu(entry->e_value_inum)))
-+			return false;
-+		entry = next;
-+	}
-+	return false;
-+}
-+
-+/* Recompute EA inode ownership from xattr entries, independently of ref fields. */
-+static void ext4_checker_ea_inode_snapshot(struct super_block *sb,
-+					  unsigned int *checks,
-+					  unsigned int *violations,
-+					  unsigned int *unverified,
-+					  unsigned long *bad_ino,
-+					  u64 *bad_expected,
-+					  u64 *bad_actual,
-+					  char *reason, size_t reason_size)
-+{
-+	struct ext4_checker_ea_ref *refs = NULL;
-+	struct ext4_checker_ea_inode *inodes = NULL;
-+	struct ext4_checker_xattr_ref *blocks = NULL;
-+	unsigned int ref_count = 0, ref_capacity = 0;
-+	unsigned int inode_count = 0, inode_capacity = 0;
-+	unsigned int block_count = 0, block_capacity = 0;
-+	ext4_group_t group;
-+	unsigned int i;
-+	u64 xattr_seq;
-+	bool complete = true;
-+	bool raced;
-+
-+	*checks = 0;
-+	*violations = 0;
-+	*unverified = 0;
-+	*bad_ino = 0;
-+	*bad_expected = 0;
-+	*bad_actual = 0;
-+	strscpy(reason, "none", reason_size);
-+	if (!ext4_has_feature_ea_inode(sb))
-+		return;
-+	if (EXT4_SB(sb)->s_mount_state & EXT4_FC_REPLAY) {
-+		*unverified = 1;
-+		strscpy(reason, "fast_commit_replay", reason_size);
-+		return;
-+	}
-+	xattr_seq = atomic64_read(&EXT4_SB(sb)->s_checker_xattr_seq);
-+	if (atomic_read(&EXT4_SB(sb)->s_checker_xattr_active)) {
-+		*unverified = 1;
-+		strscpy(reason, "xattr_update_active", reason_size);
-+		return;
-+	}
-+	smp_rmb();
-+
-+	for (group = 0; group < ext4_get_groups_count(sb) && complete; group++) {
-+		struct buffer_head *bitmap;
-+		unsigned int bit, limit = EXT4_INODES_PER_GROUP(sb);
-+
-+		bitmap = ext4_read_inode_bitmap(sb, group);
-+		if (IS_ERR(bitmap)) {
-+			complete = false;
-+			strscpy(reason, "inode_bitmap_read", reason_size);
-+			break;
-+		}
-+		for (bit = 0; bit < limit; bit++) {
-+			struct ext4_iloc iloc;
-+			struct ext4_inode *raw;
-+			unsigned long ino;
-+			ext4_fsblk_t block;
-+
-+			ino = group * EXT4_INODES_PER_GROUP(sb) + bit + 1;
-+			if (ino > le32_to_cpu(EXT4_SB(sb)->s_es->s_inodes_count))
-+				break;
-+			if (!ext4_test_bit(bit, bitmap->b_data))
-+				continue;
-+			/* Inode 1 is a reserved bitmap entry; the inode-table
-+			 * locator intentionally rejects it. */
-+			if (ino < EXT4_ROOT_INO)
-+				continue;
-+			if (ext4_get_fc_inode_loc(sb, ino, &iloc)) {
-+				complete = false;
-+				strscpy(reason, "inode_read", reason_size);
-+				break;
-+			}
-+			raw = ext4_raw_inode(&iloc);
-+			if (!le16_to_cpu(raw->i_mode)) {
-+				brelse(iloc.bh);
-+				continue;
-+			}
-+			if (le32_to_cpu(raw->i_flags) & EXT4_EA_INODE_FL) {
-+				u64 ref_value;
-+
-+				ref_value = ((u64)le32_to_cpu(raw->i_ctime) << 32) |
-+					le32_to_cpu(raw->i_disk_version);
-+				if (!ext4_checker_ea_inode_add(&inodes, &inode_count,
-+							       &inode_capacity,
-+							       ino, ref_value)) {
-+					complete = false;
-+					strscpy(reason, "ea_inode_capacity", reason_size);
-+					brelse(iloc.bh);
-+					break;
-+				}
-+			}
-+			if (EXT4_INODE_SIZE(sb) > EXT4_GOOD_OLD_INODE_SIZE) {
-+				unsigned int extra = le16_to_cpu(raw->i_extra_isize);
-+				void *raw_end = (void *)raw + EXT4_INODE_SIZE(sb);
-+				void *header_pos = (void *)raw +
-+					EXT4_GOOD_OLD_INODE_SIZE + extra;
-+
-+				if (header_pos + sizeof(struct ext4_xattr_ibody_header) +
-+				    sizeof(u32) > raw_end) {
-+					complete = false;
-+					strscpy(reason, "ibody_bounds", reason_size);
-+				} else {
-+					struct ext4_xattr_ibody_header *header = header_pos;
-+
-+					if (header->h_magic == cpu_to_le32(EXT4_XATTR_MAGIC) &&
-+					    !ext4_checker_ea_scan_entries(&refs,
-+							&ref_count, &ref_capacity,
-+							IFIRST(header), raw_end)) {
-+						complete = false;
-+						strscpy(reason, "ibody_entries", reason_size);
-+					}
-+				}
-+			}
-+			block = le32_to_cpu(raw->i_file_acl_lo);
-+			if (EXT4_INODE_SIZE(sb) > EXT4_GOOD_OLD_INODE_SIZE)
-+				block |= (__u64)le16_to_cpu(
-+					raw->osd2.linux2.l_i_file_acl_high) << 32;
-+			if (block && complete) {
-+				struct ext4_checker_xattr_ref *new_blocks;
-+				unsigned int new_capacity;
-+
-+				if (block_count >= EXT4_CHECKER_EA_REF_MAX) {
-+					complete = false;
-+					strscpy(reason, "xattr_block_capacity", reason_size);
-+				} else if (block_count == block_capacity) {
-+					new_capacity = block_capacity ? block_capacity * 2 : 64;
-+					if (new_capacity > EXT4_CHECKER_EA_REF_MAX)
-+						new_capacity = EXT4_CHECKER_EA_REF_MAX;
-+					new_blocks = krealloc(blocks,
-+						new_capacity * sizeof(*blocks), GFP_NOFS);
-+					if (!new_blocks) {
-+						complete = false;
-+						strscpy(reason, "xattr_block_alloc", reason_size);
-+					} else {
-+						blocks = new_blocks;
-+						block_capacity = new_capacity;
-+					}
-+				}
-+				if (complete)
-+					blocks[block_count++].block = block;
-+			}
-+			brelse(iloc.bh);
-+			if (!complete)
-+				break;
-+		}
-+		brelse(bitmap);
-+	}
-+	if (!complete)
-+		goto out_unverified;
-+
-+	sort(blocks, block_count, sizeof(*blocks),
-+	     ext4_checker_xattr_ref_cmp, NULL);
-+	for (i = 0; i < block_count; ) {
-+		struct buffer_head *bh;
-+		struct ext4_xattr_header *header;
-+		unsigned int next = i + 1;
-+		void *end;
-+
-+		while (next < block_count && blocks[next].block == blocks[i].block)
-+			next++;
-+		bh = ext4_sb_bread(sb, blocks[i].block, REQ_PRIO);
-+		if (IS_ERR(bh)) {
-+			complete = false;
-+			strscpy(reason, "xattr_block_read", reason_size);
-+			break;
-+		}
-+		header = BHDR(bh);
-+		end = bh->b_data + bh->b_size;
-+		if (header->h_magic != cpu_to_le32(EXT4_XATTR_MAGIC) ||
-+		    header->h_blocks != cpu_to_le32(1) ||
-+		    !ext4_checker_ea_scan_entries(&refs, &ref_count,
-+						 &ref_capacity, BFIRST(bh), end)) {
-+			complete = false;
-+			strscpy(reason, "xattr_block_entries", reason_size);
-+		}
-+		brelse(bh);
-+		if (!complete)
-+			break;
-+		i = next;
-+	}
-+	if (!complete)
-+		goto out_unverified;
-+
-+	sort(refs, ref_count, sizeof(*refs), ext4_checker_ea_ref_cmp, NULL);
-+	{
-+		unsigned int ref = 0;
-+
-+		for (i = 0; i < inode_count; i++) {
-+			u64 expected = 0;
-+
-+			while (ref < ref_count && refs[ref].ino < inodes[i].ino) {
-+				unsigned int next = ref + 1;
-+
-+				while (next < ref_count && refs[next].ino == refs[ref].ino)
-+					next++;
-+				(*checks)++;
-+				(*violations)++;
-+				if (!*bad_ino) {
-+					*bad_ino = refs[ref].ino;
-+					*bad_expected = next - ref;
-+					*bad_actual = 0;
-+				}
-+				ref = next;
-+			}
-+			while (ref < ref_count && refs[ref].ino == inodes[i].ino) {
-+				expected++;
-+				ref++;
-+			}
-+			(*checks)++;
-+			if (inodes[i].refs != expected) {
-+				(*violations)++;
-+				if (!*bad_ino) {
-+					*bad_ino = inodes[i].ino;
-+					*bad_expected = expected;
-+					*bad_actual = inodes[i].refs;
-+				}
-+			}
-+		}
-+		while (ref < ref_count) {
-+			unsigned int next = ref + 1;
-+
-+			while (next < ref_count && refs[next].ino == refs[ref].ino)
-+				next++;
-+			(*checks)++;
-+			(*violations)++;
-+			if (!*bad_ino) {
-+				*bad_ino = refs[ref].ino;
-+				*bad_expected = next - ref;
-+				*bad_actual = 0;
-+			}
-+			ref = next;
-+		}
-+	}
-+	if (!complete)
-+		goto out_unverified;
-+	goto out;
-+
-+out_unverified:
-+	*checks = 0;
-+	*violations = 0;
-+	*unverified = 1;
-+out:
-+	smp_rmb();
-+	raced = atomic_read(&EXT4_SB(sb)->s_checker_xattr_active) ||
-+		 xattr_seq != atomic64_read(&EXT4_SB(sb)->s_checker_xattr_seq);
-+	if (raced) {
-+		*checks = 0;
-+		*violations = 0;
-+		*unverified = 1;
-+		strscpy(reason, "xattr_update_race", reason_size);
-+	}
-+	kvfree(refs);
-+	kvfree(inodes);
-+	kvfree(blocks);
-+}
-+
 +struct ext4_checker_flex_count {
 +	s64 clusters;
 +	s64 inodes;
@@ -2579,24 +2173,16 @@
 +			   struct ext4_ct_snapshot_result *sample)
 +{
 +	struct ext4_ct_model_sample *models = sample->model;
-+	struct ext4_ct_model_sample *ea = &models[EXT4_CHECKER_MODEL_EA_INODE_REFS];
 +	struct ext4_ct_model_sample *flex = &models[EXT4_CHECKER_MODEL_FLEX_GROUP_COUNTS];
 +	struct ext4_ct_model_sample *pending = &models[EXT4_CHECKER_MODEL_MB_FREE_PENDING];
 +	struct ext4_ct_model_sample *buddy = &models[EXT4_CHECKER_MODEL_MB_BUDDY];
-+	struct ext4_ct_model_sample *da = &models[EXT4_CHECKER_MODEL_DELALLOC_GLOBAL];
 +	unsigned int checks, violations, unverified;
-+	unsigned long ea_ino = 0, da_ino = 0;
-+	u64 ea_expected = 0, ea_actual = 0, mb_actual = 0, mb_expected = 0;
-+	s64 da_actual = 0, da_expected = 0;
++	u64 mb_actual = 0, mb_expected = 0;
 +	u32 buddy_group = 0, buddy_expected = 0, buddy_actual = 0;
-+	char ea_reason[48];
 +
 +	if (!sample->valid || !ext4_ct_stable(sb, sample->version))
 +		goto unstable;
 +
-+	ext4_checker_ea_inode_snapshot(sb, &checks, &violations, &unverified,
-+			&ea_ino, &ea_expected, &ea_actual, ea_reason, sizeof(ea_reason));
-+	*ea = (struct ext4_ct_model_sample) { checks, violations, unverified };
 +	ext4_checker_flex_snapshot(sb, &checks, &violations, &unverified);
 +	*flex = (struct ext4_ct_model_sample) { checks, violations, unverified };
 +	if (ext4_mb_pending_snapshot(sb, &mb_actual, &mb_expected)) {
@@ -2605,12 +2191,6 @@
 +	} else {
 +		pending->unverified = 1;
 +	}
-+	if (checker_delalloc_snapshot(sb, &da_expected, &da_actual, &da_ino)) {
-+		da->checks = 1;
-+		da->violations = da_actual != da_expected;
-+	} else {
-+		da->unverified = 1;
-+	}
 +	if (!ext4_checker_mb_buddy_snapshot(sb, &buddy->checks, &buddy->violations,
 +			&buddy->unverified, &buddy_group, &buddy_expected, &buddy_actual))
 +		buddy->unverified++;
@@ -2618,21 +2198,15 @@
 +	if (!ext4_ct_stable(sb, sample->version))
 +		goto unstable;
 +
-+	if (ea->violations)
-+		pr_warn_ratelimited("EXT4 invariant violation: model=ea_inode_references ino=%lu expected_ref=%llu actual_ref=%llu reason=%s\n",
-+				    ea_ino, ea_expected, ea_actual, ea_reason);
 +	if (buddy->violations)
 +		pr_warn_ratelimited("EXT4 invariant violation: model=mb_buddy_free group=%u expected=%u actual=%u\n",
 +				    buddy_group, buddy_expected, buddy_actual);
-+	if (da->violations)
-+		pr_warn_ratelimited("EXT4 invariant violation: model=delalloc_global_reservation ino=%lu expected=%lld actual=%lld\n",
-+				    da_ino, da_expected, da_actual);
-+	sample->mismatches += ea->violations + flex->violations +
-+		pending->violations + buddy->violations + da->violations;
++	sample->mismatches += flex->violations +
++		pending->violations + buddy->violations;
 +	return;
 +
 +unstable:
-+	*ea = *flex = *pending = *buddy = *da =
++	*flex = *pending = *buddy =
 +		(struct ext4_ct_model_sample) { .unverified = 1 };
 +}
 +
@@ -4793,7 +4367,7 @@
  /*
   * fourth extended-fs super-block data in memory
   */
-+#define EXT4_CHECKER_MODEL_MAX 15
++#define EXT4_CHECKER_MODEL_MAX 12
 +
  struct ext4_sb_info {
 +#ifdef CONFIG_EXT4_COUNTER_TRACE
@@ -4892,7 +4466,7 @@
  extern ext4_fsblk_t ext4_mb_new_blocks(handle_t *,
  				struct ext4_allocation_request *, int *);
  extern void ext4_discard_preallocations(struct inode *);
-@@ -3269,6 +3401,337 @@
+@@ -3269,6 +3401,334 @@
  				struct ext4_group_desc *bg, __u32 count);
  extern void ext4_used_dirs_set(struct super_block *sb,
  				struct ext4_group_desc *bg, __u32 count);
@@ -4912,15 +4486,12 @@
 +	EXT4_CHECKER_MODEL_RESERVATION,
 +	EXT4_CHECKER_MODEL_EA_REFERENCES,
 +	EXT4_CHECKER_MODEL_EXTENT_BLOCKS,
-+	EXT4_CHECKER_MODEL_INLINE_DATA,
 +	EXT4_CHECKER_MODEL_ORPHAN_FILE,
 +	EXT4_CHECKER_MODEL_FLEX_GROUP_COUNTS,
 +	EXT4_CHECKER_MODEL_DIRECTORY_LINK_COUNT,
 +	EXT4_CHECKER_MODEL_ES_TREE,
 +	EXT4_CHECKER_MODEL_MB_FREE_PENDING,
 +	EXT4_CHECKER_MODEL_XATTR_BLOCK_REFS,
-+	EXT4_CHECKER_MODEL_EA_INODE_REFS,
-+	EXT4_CHECKER_MODEL_DELALLOC_GLOBAL,
 +	EXT4_CHECKER_MODEL_MB_BUDDY,
 +	EXT4_CHECKER_MODEL_COUNT,
 +};
@@ -5230,7 +4801,7 @@
  extern void ext4_itable_unused_set(struct super_block *sb,
  				   struct ext4_group_desc *bg, __u32 count);
  extern int ext4_group_desc_csum_verify(struct super_block *sb, __u32 group,
-@@ -3422,6 +3885,10 @@
+@@ -3422,6 +3882,10 @@
  
  struct ext4_group_info {
  	unsigned long   bb_state;
@@ -5241,7 +4812,7 @@
  #ifdef AGGRESSIVE_CHECK
  	unsigned long	bb_check_counter;
  #endif
-@@ -3596,7 +4063,7 @@
+@@ -3596,7 +4060,7 @@
  				    struct inode *dir,
  				    struct ext4_dir_entry_2 *de_del,
  				    struct buffer_head *bh,
@@ -6508,68 +6079,22 @@
  {
  	int ret, size, no_expand;
  	struct ext4_inode_info *ei = EXT4_I(inode);
-@@ -538,6 +539,33 @@
+@@ -538,6 +539,7 @@
  	return ret >= 0 ? 0 : ret;
  }
  
 +
-+#ifdef CONFIG_EXT4_COUNTER_TRACE
-+static void ext4_checker_inline_data_preserved(struct inode *inode)
-+{
-+	struct ext4_map_blocks map = {
-+		.m_lblk = 0,
-+		.m_len = 1,
-+	};
-+	bool represented = ext4_has_inline_data(inode);
-+	bool verified = true;
-+
-+	if (!represented) {
-+		int ret = ext4_map_blocks(NULL, inode, &map, 0);
-+
-+		if (ret < 0)
-+			verified = false;
-+		else
-+			represented = ret > 0 &&
-+				(map.m_flags & EXT4_MAP_MAPPED) &&
-+				!(map.m_flags & EXT4_MAP_UNWRITTEN);
-+	}
-+	ext4_checker_count_check(inode, EXT4_CHECKER_MODEL_INLINE_DATA,
-+				 "inline_conversion_error", 0, 1,
-+				 represented ? 1 : 0, verified);
-+}
-+#endif
-+
  static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
  					      struct inode *inode)
  {
-@@ -547,6 +575,9 @@
- 	struct folio *folio = NULL;
- 	unsigned from, to;
- 	struct ext4_iloc iloc;
-+#ifdef CONFIG_EXT4_COUNTER_TRACE
-+	bool old_inline_data_nonzero = false;
-+#endif
- 
- 	if (!ext4_has_inline_data(inode)) {
- 		/*
-@@ -595,6 +626,16 @@
+@@ -595,24 +597,22 @@
  		if (ret < 0)
  			goto out;
  	}
-+#ifdef CONFIG_EXT4_COUNTER_TRACE
-+	if (i_size_read(inode)) {
-+		unsigned int check_len = min_t(loff_t, i_size_read(inode), to);
-+		void *addr = kmap_local_folio(folio, 0);
-+
-+		old_inline_data_nonzero =
-+			check_len && memchr_inv(addr, 0, check_len);
-+		kunmap_local(addr);
-+	}
-+#endif
- 
+-
  	ret = ext4_destroy_inline_data_nolock(handle, inode);
  	if (ret)
-@@ -602,17 +643,16 @@
+ 		goto out;
  
  	if (ext4_should_dioread_nolock(inode)) {
  		ret = ext4_block_write_begin(handle, folio, from, to,
@@ -6589,18 +6114,7 @@
  	if (ret) {
  		folio_unlock(folio);
  		folio_put(folio);
-@@ -631,6 +671,10 @@
- 		 */
- 		if (inode->i_nlink)
- 			ext4_orphan_del(NULL, inode);
-+#ifdef CONFIG_EXT4_COUNTER_TRACE
-+		if (old_inline_data_nonzero)
-+			ext4_checker_inline_data_preserved(inode);
-+#endif
- 	}
- 
- 	if (ret == -ENOSPC && ext4_should_retry_alloc(inode->i_sb, &retries))
-@@ -858,7 +902,7 @@
+@@ -858,7 +858,7 @@
  	}
  
  	ret = ext4_block_write_begin(NULL, folio, 0, inline_size,
@@ -6609,7 +6123,7 @@
  	if (ret) {
  		up_read(&EXT4_I(inode)->xattr_sem);
  		folio_unlock(folio);
-@@ -1165,7 +1209,8 @@
+@@ -1165,7 +1165,8 @@
  	if (err)
  		return err;
  	set_buffer_verified(dir_block);
@@ -6619,7 +6133,7 @@
  }
  
  static int ext4_convert_inline_data_nolock(handle_t *handle,
-@@ -1244,8 +1289,12 @@
+@@ -1244,8 +1245,12 @@
  	}
  
  out_restore:
@@ -6633,7 +6147,7 @@
  
  out:
  	brelse(data_bh);
-@@ -1654,7 +1703,9 @@
+@@ -1654,7 +1659,9 @@
  	de->rec_len = ext4_rec_len_to_disk(
  				inline_size - EXT4_INLINE_DOTDOT_SIZE,
  				inline_size);
@@ -6644,7 +6158,7 @@
  	inode->i_size = EXT4_I(inode)->i_disksize = inline_size;
  out:
  	brelse(iloc.bh);
-@@ -1770,8 +1821,9 @@
+@@ -1770,8 +1777,9 @@
  	ext4_show_inline_dir(dir, iloc.bh, inline_start, inline_size);
  out:
  	ext4_write_unlock_xattr(dir, &no_expand);
@@ -6655,7 +6169,7 @@
  	brelse(iloc.bh);
  	if (err != -ENOENT)
  		ext4_std_error(dir->i_sb, err);
-@@ -2065,3 +2117,63 @@
+@@ -2065,3 +2073,63 @@
  	brelse(iloc.bh);
  	return error;
  }

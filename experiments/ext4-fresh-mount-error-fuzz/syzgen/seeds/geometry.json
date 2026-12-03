@@ -13,11 +13,6 @@
    "sites": [],
    "reason": "R-ACL-MODE needs a full filesystem and the acla/aclb shared ACL block; tests/acl-prep runs before the prefill."
   },
-  "ea-inode-ref": {
-   "features": "^orphan_file,ea_inode",
-   "sites": [],
-   "reason": "External EA inodes require the ea_inode feature; the model is a violation counter with no single exit site."
-  },
   "large-xattr": {
    "features": "^orphan_file,ea_inode",
    "sites": [

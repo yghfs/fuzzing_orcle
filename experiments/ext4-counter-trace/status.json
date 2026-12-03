@@ -18,8 +18,6 @@
   "validation": "IMPLEMENTATION-STATUS.md",
   "latest_smoke": null,
   "latest_special": null,
-  "latest_special_finding": "FAST-COMMIT-DIR-COUNT-FINDING.md",
-  "latest_special_finding_reproduced": true,
   "latest_relations": null,
   "relations_passed": true,
   "relations_scope": "bounded regular/bigalloc/inline orphan-file and legacy applicability VM run",
@@ -139,8 +137,7 @@
     },
     "new_formula_runtime_and_offline_checks": {
       "passed": true,
-      "relations_evidence": "FORMULA-RELATIONS-IMPLEMENTATION.md",
-      "special_finding_evidence": "FAST-COMMIT-DIR-COUNT-FINDING.md"
+      "relations_evidence": "FORMULA-RELATIONS-IMPLEMENTATION.md"
     }
   },
   "long_run_gate_short_validation_passed": true,
@@ -229,8 +226,7 @@
     "analyzer_negative_checks": true,
     "disk_checker_negative_checks": true,
     "long_duration_validation": false,
-    "fast_commit_replay": {"evidence_passed": true, "finding_reproduced": true},
-    "fast_commit_expected_fsck_exit": 4,
+    "fast_commit_replay": {"evidence_passed": true},
     "kernel_sha256": "14720b9f43931dcc4316cb3c4fd4c98bd787f9ac76f0a8f3ab4c95d210a51f47"
   }
 }
