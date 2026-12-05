@@ -557,6 +557,52 @@ def mismatches(sample):
         return None
 
 
+def pair_evidence(round_dir, policies, report):
+    evidence = dict(valid=False, anchor=None, anchor_order=None, events=[])
+    by_site = {policy['site_id']: policy for policy in policies}
+    try:
+        candidates = {efi_feedback.identity(point)
+                      for point in report.get('candidates', ())}
+        points = set()
+        last_order = 0
+        for line in read_text(Path(round_dir) / 'joint.jsonl').splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event.get('kind') != 'error' or event.get('phase') != 'enter':
+                continue
+            point = efi_feedback.identity(event)
+            order = event['order']
+            if type(order) is not int or order <= last_order or point in points:
+                return evidence
+            if any(event[key] not in (0, 1) for key in
+                   ('eligible', 'allowed', 'injected')):
+                return evidence
+            last_order = order
+            points.add(point)
+            evidence['events'].append(dict(
+                zip(efi_feedback.KEYS, point), order=order,
+                eligible=bool(event['eligible']), allowed=bool(event['allowed']),
+                injected=bool(event['injected']),
+                supported=bool(by_site.get(event['site_id'], {}).get('supported'))))
+        plans = report.get('plans') or ()
+        fired = [event for event in evidence['events'] if event['injected']]
+        offered = {efi_feedback.identity(event) for event in evidence['events']
+                   if event['eligible'] and event['allowed'] and event['supported']}
+        if not report.get('complete') or report.get('issues') or len(plans) != 1 \
+                or plans[0].get('status') != 'injected' or len(fired) != 1 \
+                or report.get('session', {}).get('injected') != 1 \
+                or candidates != offered:
+            return evidence
+        anchor = efi_feedback.identity(plans[0])
+        if efi_feedback.identity(fired[0]) != anchor or anchor not in candidates:
+            return evidence
+        evidence.update(valid=True, anchor=list(anchor), anchor_order=fired[0]['order'])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return evidence
+    return evidence
+
+
 def analyze(round_dir, metadata, policies, plan, run):
     round_dir = Path(round_dir)
     report = efi_feedback.analyze_round(round_dir, metadata, policies, plan, run)
@@ -669,6 +715,7 @@ def analyze(round_dir, metadata, policies, plan, run):
         # one-off trace parsing that produced the 2026-11-30 numbers by hand.
         funnel=funnel_evidence(round_dir, policies, report.get('plans') or ()),
     )
+    report['pair_evidence'] = pair_evidence(round_dir, policies, report)
     (round_dir / 'feedback.json').write_text(json.dumps(report, indent=2) + '\n')
     return dict(report=report, points=frozenset(points), keys=frozenset(keys),
                 returns=frozenset(returns),
@@ -677,4 +724,4 @@ def analyze(round_dir, metadata, policies, plan, run):
                 complete=not issues, issues=issues, finding=finding,
                 checker_evidence=checker_evidence, offline_evidence=offline_evidence,
                 attribution=attribution, e2fsck=e2fsck, umount=umount,
-                signature=signature)
+                signature=signature, pair_evidence=report['pair_evidence'])

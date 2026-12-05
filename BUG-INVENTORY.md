@@ -88,6 +88,7 @@ ordered 模式 20 秒、60 秒和 `data=journal` 30 秒的普通 syscall workloa
 - 本地修复与验证（2026-12-03）：v2 使用 resize 专用 validity check，先 dirty bitmap/descriptor，成功后再发布容量；free-block count 从 allocator counter 取值。真实 QEMU `blkdebug` block-bitmap READ `EIO` 的 plain-kernel 矩阵为 10/10，fault 容量回到 12000，`e2fsck -fn` rc=0 且无 bitmap differences。真实 JBD2 abort 的 v1/v2 后期错误对照为 5/5：v1 allocator/superblock paths 均留下 free-count mismatch，v1 `errors=remount-ro` READ EIO 留下 16000 容量和 bitmap difference；v2 两个 abort cases 均保留 12000、`e2fsck -fn` rc=0 且无 bitmap/free-count mismatch。完整 patch、log 和边界见 [`submissions/group-extend/`](submissions/group-extend/README.md)。
 - v1 收到 Sashiko AI 自动审查的 2 项 Medium 和 1 项 Low：指出错误处理可能在回滚前提交 superblock、bitmap/allocator 更新后的局部回滚不完整，以及 free-count 无锁采样。v2 不再采用入口快照回滚，而是让 resize 专用路径在 bitmap/descriptor 更新后发布容量；保留普通 `ext4_group_add_blocks()` 路径不变。
 - v2（2026-12-03）在 plain kernel 上通过 10/10 场景矩阵（journal/no-journal、两种 errors 策略、1 KiB group extend、4 KiB resize、真实 bitmap READ EIO）；5/5 对照使用 test-only hooks 调用真实 `jbd2_journal_abort()`，并覆盖 v1 的 free-count/过早容量持久化问题。v2 的两条 late-abort case 均保留旧容量且离线检查干净。汇总见 [`submissions/group-extend/README.md`](submissions/group-extend/README.md)。
+- 上游结论（2026-12-03）：Jan Kara 回复 v1，认为能触发该失败时文件系统已经损坏或已因 EIO 被标记为出错，superblock counter 不准是次要问题，不值得为它复杂化代码。据此不再提交 v2/v3，保留本地设计和验证记录。回信见 [`submissions/group-extend/reviews/jan-kara-20261203.txt`](submissions/group-extend/reviews/jan-kara-20261203.txt)。
 
 ### group add 失败后 resize 元数据越过尚未发布的文件系统容量（条件性源码语义 finding）
 
@@ -243,7 +244,32 @@ group add 的写 EIO 触发 JBD2 abort，不能替代其 `-ENOMEM` 分配失败�
   测试：0650 与 04650 文件的共享 ACL chmod ENOSPC 均恢复原 mode；SUID/SGID
   文件的 truncate ACL-block EIO 仍为 0650；e2fsck 均 rc=0。详见
   [`submissions/acl-mode/README.md`](submissions/acl-mode/README.md) 和
-  [`v4 patch`](submissions/acl-mode/patches/v4-0001-ext4-restore-the-old-mode-if-the-ACL-update-fails.patch)。
+  [`v4 patch`](submissions/acl-mode/patches/local-drafts/local-v4.patch)。
+- 完整修复（2026-12-03，上游 v3）：不再在 new_mode 已 dirty 后回滚，而是把
+  `posix_acl_chmod()` 移到 `setattr_copy()`/`mark_inode_dirty()` 之前；ACL
+  成功后才提交 mode。ACL 失败时以 `old_mode` 恢复，按 `ATTR_KILL_*` 和
+  `ATTR_UID/GID`/`setattr_should_drop_sgid()` 保留 VFS 的 setid 清除，目录
+  `S_ISGID` 不清；恢复时单次写 `i_mode` 并推进 `i_version`/`ctime`。若 VFS
+  要求清除 setid，即使 ACL 失败也持久化该安全清除；纯 mode-only chmod 失败
+  不写盘。Linux 7.4-rc3 和 6.12.1 上，ENOSPC chmod、setuid/setgid +
+  truncate ACL-block EIO 均保持 ACL/mode 一致，`e2fsck -fn` rc=0；见
+  [`submissions/acl-mode/README.md`](submissions/acl-mode/README.md) 和
+  [`v3 patch`](submissions/acl-mode/patches/v3-0001-ext4-restore-mode-precisely-when-ACL-chmod-fails.patch)。
+- 完整修复 v4（2026-12-03）：v3 收到 Sashiko High——在 ACL 前临时写
+  `inode->i_mode` 时，xattr/dquot 路径中的 `mark_inode_dirty()` 可能把
+  new_mode 刷到 raw inode。v4 新增 `ext4_acl_chmod()`，ACL 更新只按显式 mode
+  操作 access ACL，完全不改 `inode->i_mode`；ACL 成功后才 `setattr_copy()`/
+  `mark_inode_dirty()`。mode-only chmod 失败不碰 mode/ctime；chown/truncate
+  失败则持久化已发生的 ownership/setid 清除和 `i_version`/`ctime`。ACL 成功
+  后重新取当前 ctime，避免 `setattr_copy()` 回退到 ACL 事务前的时间戳。
+  7.4-rc3 和 6.12.1 的 ENOSPC/SUID/SGID EIO 测试均通过；见
+  [`v4 patch`](submissions/acl-mode/patches/v4-0001-ext4-restore-mode-precisely-when-ACL-chmod-fails.patch)。
+- 精简修复 v5（2026-12-03）：v4 又被 Sashiko 指出 9 个问题（2 High），确认
+  ACL/i_mode 重排引入的交互过多。v5 回到 v1 的最小恢复逻辑：保持原调用顺序，
+  ACL 失败后恢复 old permission bits，按 `ATTR_KILL_*` 和实际 owner 变化清除
+  setid，目录保留 `S_ISGID`；不新增 helper、不改 ctime/事务。7.4-rc3 和 6.12.1
+  的 ENOSPC、setuid/setgid truncate EIO、setuid mode-only 和成功 chmod 均通过；
+  见 [`v5 patch`](submissions/acl-mode/patches/v5-0001-ext4-restore-mode-precisely-when-ACL-chmod-fails.patch)。
 - 去重：本清单无 ACL/mode 条目，与 xattr 引用计数类 finding 无关。
 
 ## 旧 checker 的附加计数模型

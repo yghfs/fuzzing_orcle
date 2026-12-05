@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
@@ -297,6 +298,129 @@ def test_recorded_outputs_have_no_unclassified_problem():
     assert parsed, 'no non-zero e2fsck outputs found'
     assert not unclassified, unclassified[:5]
     print(f'checked {parsed} non-zero e2fsck outputs')
+
+
+def pair_sample():
+    policies = [dict(site_id=site, supported=site != 30) for site in (10, 20, 30)]
+    events = [dict(kind='formula', order=1)]
+    for order, site, occurrence, eligible, allowed, injected in (
+            (2, 20, 1, 0, 0, 0), (3, 10, 1, 1, 1, 1),
+            (5, 20, 2, 1, 1, 0), (6, 20, 3, 1, 0, 0),
+            (7, 30, 1, 1, 0, 0)):
+        event = dict(kind='error', phase='enter', call=0, site_id=site,
+                     occurrence=occurrence, context=99, order=order,
+                     eligible=eligible, allowed=allowed, injected=injected)
+        events.extend((event, dict(event, phase='return')))
+        if order == 3:
+            events.append(dict(kind='formula', order=4))
+    candidates = [{key: event[key] for key in analysis.efi_feedback.KEYS}
+                  for event in events if event.get('phase') == 'enter'
+                  and event['eligible'] and event['allowed']]
+    report = dict(complete=True, issues=[], candidates=candidates,
+                  plans=[dict(candidates[0], status='injected')],
+                  session=dict(injected=1))
+    return events, policies, report
+
+
+def extract_pair(events, policies, report):
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, 'joint.jsonl').write_text(
+            '\n'.join(json.dumps(event) for event in events) + '\n')
+        return analysis.pair_evidence(tmp, policies, report)
+
+
+def test_pair_evidence_preserves_all_enters_and_program_order():
+    events, policies, report = pair_sample()
+    evidence = extract_pair(events, policies, report)
+    assert set(evidence) == {'valid', 'anchor', 'anchor_order', 'events'}
+    assert evidence['valid'], evidence
+    assert evidence['anchor'] == [0, 10, 1, 99], evidence
+    assert evidence['anchor_order'] == 3, evidence
+    assert [event['order'] for event in evidence['events']] == [2, 3, 5, 6, 7]
+    assert [event['occurrence'] for event in evidence['events']] == [1, 1, 2, 3, 1]
+    for actual in evidence['events']:
+        assert set(actual) == set(analysis.efi_feedback.KEYS) | {
+            'order', 'eligible', 'allowed', 'injected', 'supported'}
+    assert evidence['events'][0]['eligible'] is False
+    assert evidence['events'][1]['injected'] is True
+    assert evidence['events'][2]['allowed'] is True
+    assert evidence['events'][3]['allowed'] is False
+    assert evidence['events'][4]['supported'] is False
+    assert json.loads(json.dumps(evidence)) == evidence
+
+
+def test_pair_evidence_requires_single_actual_anchor_and_trusted_report():
+    for change in (
+            dict(plans=[]), dict(plans=[dict(status='not_reached')]),
+            dict(plans=[dict(status='blocked')]), dict(complete=False),
+            dict(issues=['missing_returns']), dict(session=dict(injected=0)),
+            dict(session=dict(injected=2)), dict(candidates=[])):
+        events, policies, report = pair_sample()
+        report.update(change)
+        evidence = extract_pair(events, policies, report)
+        assert not evidence['valid'], (change, evidence)
+        assert evidence['anchor'] is None and evidence['anchor_order'] is None
+    events, policies, report = pair_sample()
+    report['plans'].append(dict(report['candidates'][1], status='injected'))
+    assert not extract_pair(events, policies, report)['valid']
+    events, policies, report = pair_sample()
+    report['plans'][0]['context'] += 1
+    assert not extract_pair(events, policies, report)['valid']
+
+
+def test_pair_evidence_rejects_inconsistent_joint_and_candidates():
+    for change in (dict(injected=0), dict(order=2), dict(eligible=0),
+                   dict(allowed=0), dict(injected=2), dict(context=100)):
+        events, policies, report = pair_sample()
+        events[3].update(change)
+        assert not extract_pair(events, policies, report)['valid'], change
+    events, policies, report = pair_sample()
+    events[6]['injected'] = 1
+    assert not extract_pair(events, policies, report)['valid']
+    events, policies, report = pair_sample()
+    report['candidates'].append(dict(call=9, site_id=20, occurrence=1, context=99))
+    assert not extract_pair(events, policies, report)['valid']
+    events, policies, report = pair_sample()
+    policies[0]['supported'] = False
+    assert not extract_pair(events, policies, report)['valid']
+    assert not extract_pair(events + [events[1]], policies, report)['valid']
+
+
+def test_pair_evidence_missing_or_malformed_joint_is_invalid():
+    _, policies, report = pair_sample()
+    with tempfile.TemporaryDirectory() as tmp:
+        assert not analysis.pair_evidence(tmp, policies, report)['valid']
+        for text in ('{bad json', 'null', '{}', '{"kind":"error","phase":"enter"}'):
+            Path(tmp, 'joint.jsonl').write_text(text)
+            assert not analysis.pair_evidence(tmp, policies, report)['valid'], text
+
+
+def test_analyze_publishes_pair_evidence_in_feedback_and_result():
+    events, policies, report = pair_sample()
+    report.update(checker_observed_mismatch=False, kernel_diagnostics=[],
+                  fs_error_lines=[])
+    snapshot = dict(valid=True, namespace_valid=True, relations_valid=True)
+    coverage = dict(error=None, saturated=False, raw_count=0,
+                    pcs=frozenset(), edges=frozenset())
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / 'joint.jsonl').write_text(
+            ''.join(json.dumps(event) + '\n' for event in events))
+        (folder / 'umount.txt').write_text('plain_ok\n')
+        (folder / 'image.sha256').write_text('base\n')
+        (folder / 'e2fsck.txt').write_text('e2fsck_rc=0\n')
+        for name in ('target-before.json', 'target-after.json'):
+            (folder / name).write_text(json.dumps(snapshot))
+        with patch.object(analysis.efi_feedback, 'analyze_round', return_value=report), \
+                patch.object(analysis.efi_feedback, 'invariant_delta', return_value=({}, {})), \
+                patch.object(analysis, 'mismatches', return_value=0), \
+                patch.object(analysis, 'coverage_evidence', return_value=coverage):
+            result = analysis.analyze(folder, {}, policies, [(0, 10, 1, 99)], 1)
+        saved = json.loads((folder / 'feedback.json').read_text())
+    assert result['complete'], result['issues']
+    assert result['pair_evidence']['valid'], result['pair_evidence']
+    assert result['pair_evidence'] == saved['pair_evidence']
+    assert result['report']['pair_evidence'] == saved['pair_evidence']
 
 
 def main():

@@ -163,6 +163,11 @@ class Program:
     # build an ENOSPC precondition (acl-mode: 32 MiB image, 100 rounds); a
     # generated program inherits the campaign-wide --prefill value.
     prefill: int = 0
+    plan_origins: dict = dataclasses.field(default_factory=dict)
+    audit_queue: collections.deque = dataclasses.field(default_factory=collections.deque)
+    audit_candidates: dict = dataclasses.field(default_factory=dict)
+    audit_prepared: bool = False
+    audit_used: int = 0
 
     def budget(self, args):
         """Total variants this program may run: the sweep plus the combo budget."""
@@ -248,6 +253,10 @@ class Campaign:
         self.point_keys, self.return_seqs = set(), set()
         self.error_pool = []
         self.findings = []
+        self.source_stats = {}
+        self.started = time.monotonic()
+        self.elapsed = None
+        self.recorded_signatures = set()
         # -- root-cause ledger ------------------------------------------------
         # Three counters that the raw findings list cannot give you. The
         # 2026-11-30 run reported 485 findings at 162/hour, but they were 15
@@ -567,7 +576,7 @@ class Campaign:
         key = signature_key(signature) if signature else None
         stale = set()
         new_roots = 0
-        for point in plan:
+        for point in self.actual_hits(plan, feedback):
             pair = pair_key(point)
             self.pair_injections[pair] += 1
             if key is not None:
@@ -588,7 +597,7 @@ class Campaign:
                 self.pair_stale[pair] = 0
                 continue
             self.pair_stale[pair] += 1
-            if self.pair_stale[pair] >= self.args.pair_stale_after:
+            if self.args.pair_stale_after > 0 and self.pair_stale[pair] >= self.args.pair_stale_after:
                 stale.add(pair)
         return new_roots, stale
 
@@ -607,7 +616,7 @@ class Campaign:
                 continue
             kept = collections.deque()
             for plan in prog.queue:
-                if any(pair_key(point) in pairs for point in plan):
+                if len(plan) == 1 and pair_key(plan[0]) in pairs:
                     self.dropped_plans += 1
                     continue
                 kept.append(plan)
@@ -644,9 +653,9 @@ class Campaign:
         known = {tuple(plan) for plan in prog.queue}
         for plan in plans:
             plan = tuple(plan)
-            if plan in known:
+            if not 1 <= len(plan) <= 2 or plan in known:
                 continue
-            if any(pair_key(point) in self.exhausted_pairs for point in plan):
+            if len(plan) == 1 and pair_key(plan[0]) in self.exhausted_pairs:
                 self.dropped_plans += 1
                 prog.dropped_exhausted += 1
                 continue
@@ -760,7 +769,48 @@ class Campaign:
                              for name, value in counts.items()},
                     guard_blocked=dict(self.guard_classes.most_common()))
 
+    def actual_hits(self, plan, feedback):
+        requested = set(map(tuple, plan))
+        return {tuple(int(point[k]) for k in KEYS)
+                for point in feedback.get('report', {}).get('plans', ())
+                if point.get('status') == 'injected'
+                and all(k in point for k in KEYS)} & requested
+
+    def source_summary(self):
+        elapsed = (self.elapsed if self.elapsed is not None
+                   else max(0.0, time.monotonic() - self.started))
+        return {source: dict(stats,
+                            full_hit_rate=stats['full_hits'] / stats['executions'],
+                            successes_per_hour=3600 * stats['successes'] / elapsed
+                            if elapsed > 0 else 0.0)
+                for source, stats in sorted(self.source_stats.items())}
+
     def record(self, prog, plan, lane, feedback, extra):
+        origin = prog.plan_origins.get(tuple(plan), dict(
+            source='single' if plan else 'baseline', parent_run=None,
+            reason='single_point_sweep' if plan else 'discovery'))
+        hits = self.actual_hits(plan, feedback)
+        full_hit = bool(plan) and len(hits) == len(plan)
+        success = full_hit and feedback['complete']
+        signature = signature_key(feedback['signature']) if feedback['finding'] else None
+        new_signature = signature is not None and signature not in self.recorded_signatures
+        if signature is not None:
+            self.recorded_signatures.add(signature)
+        parent_signature = origin.get('parent_signature')
+        parent_signature_differs = (
+            signature != (tuple(tuple(part) for part in parent_signature)
+                          if parent_signature is not None else None)
+            if origin.get('parent_run') is not None else None)
+        stats = self.source_stats.setdefault(origin['source'], dict(
+            executions=0, full_hits=0, successes=0, seconds=0.0,
+            findings=0, new_signatures=0, parent_signature_differences=0))
+        stats['executions'] += 1
+        stats['full_hits'] += int(full_hit)
+        stats['successes'] += int(success)
+        stats['seconds'] += feedback['seconds']
+        stats['findings'] += int(bool(feedback['finding']))
+        stats['new_signatures'] += int(new_signature)
+        stats['parent_signature_differences'] += int(bool(parent_signature_differs))
         entry = dict(run=self.run_id, lane=lane, program=prog.ident,
                      plan_size=len(plan), seconds=feedback['seconds'],
                      complete=feedback['complete'], issues=feedback['issues'][:8],
@@ -783,6 +833,11 @@ class Campaign:
                      signature=signature_text(signature_key(feedback['signature']))
                      if feedback['finding'] else '')
         entry.update(extra)
+        entry.update(origin)
+        entry.update(actual_hits=sorted(hits), full_hit=full_hit, success=success,
+                     new_signature=new_signature,
+                     parent_signature_differs=parent_signature_differs,
+                     sources=self.source_summary())
         with (self.run / 'executions.jsonl').open('a') as stream:
             stream.write(json.dumps(entry) + '\n')
         if feedback['finding']:
@@ -797,6 +852,9 @@ class Campaign:
                           before_mismatch=feedback['report']['before_snapshot_mismatches'],
                           after_mismatch=feedback['report']['after_snapshot_mismatches'],
                           signature=feedback['signature'])
+            record.update(origin)
+            record.update(new_signature=new_signature,
+                          parent_signature_differs=parent_signature_differs)
             self.findings.append(record)
         self.note_funnel(feedback)
         self.lane_stats[lane]['executions'] += 1
@@ -818,6 +876,7 @@ class Campaign:
             corpus=self.corpus, error_pool=self.error_pool,
             seed_corpus=[ident for ident in self.corpus if ident.startswith('seed-')],
             lanes=self.lane_stats, findings=self.findings,
+            sources=self.source_summary(),
             # The ledger survives a save/restore so a resumed campaign does not
             # re-inject points its earlier half already retired.
             root_causes=[dict(site_id=s, signature=list(k), first_run=e[0]['run'])
@@ -846,6 +905,11 @@ class Campaign:
                     variants=prog.variants, points_reached=prog.points_reached,
                     cover_target=prog.cover_target, stagnant_roots=prog.stagnant_roots,
                     dropped_exhausted=prog.dropped_exhausted,
+                    audit_used=prog.audit_used,
+                    audit_queue=list(prog.audit_queue),
+                    audit_candidates=len(prog.audit_candidates),
+                    plan_origins=[dict(plan=plan, **origin)
+                                  for plan, origin in sorted(prog.plan_origins.items())],
                     untried_modelled=modelled, untried_unmodelled=unmodelled)
 
     def note_variant_result(self, prog, novel, new_roots):
@@ -899,6 +963,8 @@ class Campaign:
         explicit_switch = bool(self.args.switch_after)
         switch_after = self.args.switch_after or max(3, self.args.variants_per_program)
         started = time.monotonic()
+        self.started = started
+        self.elapsed = None
         current = None
         # Say where switch_after came from: the two values in this line look
         # identical when --switch-after is omitted, and that reads as if the
@@ -908,6 +974,7 @@ class Campaign:
               f'switch_after={switch_after}{switch_note} '
               f'variants_per_program={self.args.variants_per_program} '
               f'pair_stale_after={self.args.pair_stale_after} '
+              f'pair_audit_budget={self.args.pair_audit_budget} '
               f'root_switch_after={self.args.root_switch_after or "-"} '
               f'mutate_prob={self.args.mutate_prob}', flush=True)
         # The sweep's last execution resets the stagnation clocks, so the rule
@@ -931,6 +998,11 @@ class Campaign:
                                           self.args.root_switch_after)
                       if current else None)
             ready = reason is None and current is not None
+            auditing = False
+            if current is not None and not ready and not self.seed_sweep:
+                self.prepare_audit(current)
+                auditing = bool(current.audit_queue)
+                ready = auditing
             if self.seed_sweep:
                 # Discovery for every verbatim seed runs first and
                 # unconditionally: a seed is only useful if it is executed as
@@ -966,7 +1038,7 @@ class Campaign:
                                  calls=current.meta['call_count'],
                                  method='seed_sweep',
                                  candidates=len(current.candidates)))
-                print(f'[I] run={self.run_id} {current.ident} (verbatim seed '
+                print(f'[I] run={self.run_id} {current.ident} source=baseline (verbatim seed '
                       f'{path.stem}, image {current.base_image["size_mb"]}MiB/'
                       f'{current.base_image["fs_blocks"] or "whole"} blocks/'
                       f'{current.base_image["features"]}, prefill {current.prefill or "-"}) '
@@ -1042,6 +1114,7 @@ class Campaign:
                                  candidates=len(current.candidates)))
                 self.lane_stats['I']['novel'] += int(novel)
                 print(f'[I] run={self.run_id} {current.ident} '
+                      f'source=baseline '
                       f'calls={current.meta["call_count"]} {current.meta["method"]} '
                       f'new_pcs={new_pcs} new_edges={new_edges} '
                       f'candidates={len(current.candidates)} '
@@ -1049,21 +1122,17 @@ class Campaign:
                       flush=True)
             else:
                 self.lane = 'E'
-                plan = current.queue.popleft()
-                current.variants += 1
+                if auditing:
+                    plan = current.audit_queue.popleft()
+                    current.audit_used += 1
+                else:
+                    plan = current.queue.popleft()
+                    current.variants += 1
                 feedback = self.execute(current, plan, 'E')
                 new_points, new_returns, novel = self.lane_e_signal(feedback)
                 new_roots, stale = self.note_roots(current, plan, feedback)
-                # Combinations need to be reachable even from a plan that added
-                # no error coverage: the defect that only appears when two
-                # exits fail together (a torn dirent plus an uncommitted inode)
-                # is exactly the case a single-point-only queue never tries.
-                # Every plan gets pair children; novelty only decides whether
-                # its single-point extensions are queued too.
-                self.enqueue_combinations(current, plan)
+                self.enqueue_combinations(current, plan, feedback)
                 if novel:
-                    self.enqueue(current, efi_feedback.mutate(plan, current.candidates,
-                                                              current.seen))
                     self.error_pool.append(dict(run=self.run_id, program=current.ident,
                                                 plan=[list(p) for p in plan],
                                                 new_points=new_points,
@@ -1079,7 +1148,8 @@ class Campaign:
                 self.retire_pairs(stale)
                 # The sweep's last execution resets the clocks after its own
                 # result has been recorded; see note_variant_result().
-                self.note_variant_result(current, novel, new_roots)
+                if not auditing:
+                    self.note_variant_result(current, novel, new_roots)
                 # "no-new-error-cov", not "dropped": 48 of the 160 error
                 # variants in the 2026-11-30 run reported a finding while
                 # adding no coverage, so the old word read as a verdict on the
@@ -1093,16 +1163,19 @@ class Campaign:
                     hit = ' redundant-finding'
                 retired = f' retired={len(stale)}' if stale else ''
                 print(f'[E] run={self.run_id} {current.ident} plan={len(plan)} '
+                      f'source={current.plan_origins.get(tuple(plan), {}).get("source", "single")} '
                       f'sites={",".join(str(p[1]) for p in plan)} '
                       f'injected={feedback["report"]["session"].get("injected", 0)} '
                       f'new_points={new_points} new_returns={new_returns} '
                       f'-> {cov}{hit}{retired}', flush=True)
             self.save_state()
 
+        self.elapsed = max(0.0, time.monotonic() - started)
         self.save_state()
-        report = dict(schema=1, elapsed_seconds=round(time.monotonic() - started, 1),
+        report = dict(schema=1, elapsed_seconds=round(self.elapsed, 1),
                       executions=self.executions, base_image_sha256=self.base_sha,
                       lanes=self.lane_stats, corpus=self.corpus,
+                      sources=self.source_summary(),
                       seed_corpus=[ident for ident in self.corpus
                                    if ident.startswith('seed-')],
                       error_pool_size=len(self.error_pool),
@@ -1150,7 +1223,7 @@ class Campaign:
                       programs=[self.program_record(p) for p in self.programs])
         (self.run / 'report.json').write_text(json.dumps(report, indent=1) + '\n')
         print(json.dumps({k: report[k] for k in
-                          ('executions', 'lanes', 'coverage', 'error_coverage',
+                          ('executions', 'lanes', 'sources', 'coverage', 'error_coverage',
                            'error_pool_size', 'untried_modelled',
                            'untried_unmodelled', 'retired')}, indent=1), flush=True)
         print(f'findings={len(self.findings)} defects={len(report["defects"])} '
@@ -1218,43 +1291,71 @@ class Campaign:
                      e2fsck=sorted(entry['e2fsck']), models=sorted(entry['models']))
                 for key, entry in groups.items()]
 
-    def enqueue_combinations(self, prog, plan):
-        """Queue two-point combinations that contain ``plan``'s point.
-
-        ``efi_feedback.mutate`` toggles one candidate at a time, so a plan only
-        grows when its execution was novel. Pair plans are generated here
-        unconditionally: they are the only way to reach an exit where one half
-        of an update committed and the other did not. In the 2026-11-30 run
-        pair plans were 9% of executions (145/1,574) and 49% of the findings
-        (238/485), so this generator stays.
-
-        What it must not do is re-anchor on a point that has already been
-        proven fruitless: partners that ``retire_pairs`` retired are skipped.
-
-        ``--combo-fanout`` bounds how many partners one plan is paired with.
-        It is a bound on *pair* plans only, never on the single-point sweep:
-        in the 2026-11-30 run 15 of the 24 points that were reachable but never
-        injected sat at candidate index 8 or later, so a fanout applied to the
-        sweep would have made the blind spot worse, not better.
-        """
-        if len(plan) >= 2:
+    def enqueue_combinations(self, prog, plan, feedback=None):
+        if len(plan) != 1:
             return
-        cap = self.args.combo_fanout
-        base = frozenset(plan)
+        anchor = tuple(plan[0])
+        evidence = (feedback or {}).get('pair_evidence') or {}
+        valid = bool((feedback or {}).get('complete') and evidence.get('valid')
+                     and tuple(evidence.get('anchor') or ()) == anchor)
+        partners = {}
+        orders = {}
+        for event in evidence.get('events', ()):
+            point = tuple(int(event[k]) for k in KEYS)
+            orders.setdefault(point, []).append(event['order'])
+        parent_signature = (signature_key(feedback['signature'])
+                            if feedback and feedback.get('finding') else None)
+        if valid:
+            for event in evidence['events']:
+                point = tuple(int(event[k]) for k in KEYS)
+                if event['order'] > evidence['anchor_order'] and all(
+                        event[k] for k in ('eligible', 'allowed', 'supported')):
+                    partners.setdefault(point, event['order'])
         children = []
-        for point in prog.candidates:
+        cap = self.args.combo_fanout
+        for partner, order in partners.items():
+            key = tuple(sorted((anchor, partner)))
+            if partner == anchor or key in prog.seen:
+                continue
             if cap and len(children) >= cap:
                 break
-            partner = tuple(int(point[k]) for k in KEYS)
-            if pair_key(partner) in self.exhausted_pairs:
-                continue
-            child = base ^ {partner}
-            key = tuple(sorted(child))
-            if len(child) != 2 or key in prog.seen:
-                continue
             prog.seen.add(key)
+            prog.plan_origins[key] = dict(source='pair_evidence', parent_run=self.run_id,
+                                          reason='eligible_after_anchor',
+                                          parent_signature=parent_signature,
+                                          anchor=anchor, partner=partner,
+                                          anchor_order=evidence['anchor_order'],
+                                          partner_order=order, orders_source='pair_evidence')
             children.append(key)
+        baseline = [tuple(int(point[k]) for k in KEYS) for point in prog.candidates]
+        if anchor in baseline:
+            for partner in baseline[baseline.index(anchor) + 1:]:
+                key = tuple(sorted((anchor, partner)))
+                if partner == anchor or partner in partners or key in prog.seen:
+                    continue
+                reason = 'not_eligible_after_anchor' if valid else 'invalid_pair_evidence'
+                prog.audit_candidates.setdefault(key, dict(
+                    source='baseline_audit', parent_run=self.run_id, reason=reason,
+                    parent_signature=parent_signature, anchor=anchor, partner=partner,
+                    anchor_order=evidence.get('anchor_order'),
+                    partner_orders=orders.get(partner, []), orders_source='pair_evidence',
+                    baseline_anchor_index=baseline.index(anchor),
+                    baseline_partner_index=baseline.index(partner)))
         self.enqueue(prog, children)
+
+    def prepare_audit(self, prog):
+        if prog.audit_prepared:
+            return
+        prog.audit_prepared = True
+        budget = max(0, getattr(self.args, 'pair_audit_budget', 1) - prog.audit_used)
+        ranked = sorted(
+            (hashlib.sha256(json.dumps(
+                [self.args.seed, prog.ident, key], separators=(',', ':')).encode()).digest(), key)
+            for key in prog.audit_candidates if key not in prog.seen)
+        for _, key in ranked[:budget]:
+            prog.seen.add(key)
+            prog.plan_origins[key] = prog.audit_candidates[key]
+            prog.audit_queue.append(key)
 
     # -- confirmation ------------------------------------------------------
     def confirm_findings(self, repeats):
@@ -1391,9 +1492,10 @@ def main():
                         help='leave a program after this many consecutive variants that proved '
                              'no new root cause (0 = off, the old --switch-after rule applies)')
     parser.add_argument('--combo-fanout', type=int, default=8,
-                        help='maximum two-point partners queued for one single-point plan '
-                             '(0 = unlimited). Pair plans are 9%% of executions but 49%% of '
-                             'findings, so the default keeps the generator and only bounds it')
+                        help='maximum trajectory two-point partners queued after the anchor '
+                             'of one single-point plan (0 = unlimited)')
+    parser.add_argument('--pair-audit-budget', type=int, default=1,
+                        help='excluded baseline successor pairs sampled per program (0 = off)')
     parser.add_argument('--features', default='',
                         help='named mke2fs feature set: '
                              + ', '.join(sorted(vm.FEATURE_SETS))
@@ -1439,6 +1541,10 @@ def main():
     parser.add_argument('--generate-only', type=int, default=0,
                         help='skip the VM: only generate, instrument and compile N programs')
     args = parser.parse_args()
+    if args.combo_fanout < 0:
+        parser.error('--combo-fanout must be non-negative')
+    if args.pair_audit_budget < 0:
+        parser.error('--pair-audit-budget must be non-negative')
     args.modelled_sites = {int(site) for site in str(args.modelled_sites).split(',') if site}
 
     verify_binding()

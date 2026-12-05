@@ -108,7 +108,8 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
    以及该 program 可达的错误点列表；
 2. 对这个 program 连续做**错误变体**（lane E），每次取计划队列里的一个计划；
 3. 队列耗尽、达到变体上限、或 **该 program** 连续 `N` 次变体没有新 error coverage，
-   就停止它的错误变异，回到第 1 步做输入变异。`N` 就是 `--switch-after`；不传时
+   就结束主队列阶段，再执行独立预算的基线双点抽查，之后回到第 1 步做输入变异。
+   `N` 就是 `--switch-after`；不传时
    默认跟随 `--variants-per-program`，所以**建议显式传**（见"构建与运行"）。
 
 > 2026-11-30 修正：`N` 原来是 **campaign 级**计数器，时间模式下硬编码为 3。
@@ -122,19 +123,19 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 逐个执行第 2、3 步。这样"sweep 先跑完"与"每个种子都拿到自己的注入预算"同时成立；
 旧实现只保留最后一个种子的队列，前 13 个种子的可达点从未被注入（见"已知边界"）。
 
-计划队列就是普通的 FIFO：发现执行结束后，按该 program 报告错误点的顺序为**每个可达
-错误点**生成一个单点计划，取队首执行；新生成的计划一律**追加到队尾**，和 syzkaller
-的语料队列一样。队列不做重排序、也不做过滤——排序意味着调度器已经知道哪个计划更有
-价值，那就不是 fuzzing，而是把测量结果写回搜索过程；过滤会让搜索一直围绕已知区域转。
+主计划队列是 FIFO：发现执行结束后，按该 program 报告错误点的顺序生成单点计划，
+排除已退休点；取队首执行，新生成的证据双点计划追加到队尾。不按 modelled 站点
+重排序。退休只摘除单点计划，不删除包含退休点的双点计划；基线抽查使用独立队列。
 
 **每个可达错误点先各试一次**（`--cover-all-points`，默认开）。发现执行报了 15 个
 可达点、却在第 6 个变体就走，等于只测了它能触达的 40%，而且测到的永远是队列开头那
-几个——这正是"每个 program 都在那三个出口上打转"的成因。所以预算是
+几个——这正是"每个 program 都在那三个出口上打转"的成因。所以主队列预算是
 `可达单点计划数 + --variants-per-program`：前面一整轮单点扫描，扫完再给
 `--variants-per-program` 次组合机会（否则单点扫描会把整个预算吃光，队尾的配对计划
 一次也轮不到）。扫描期间"没有新覆盖"本来就是瞄准已知出口的预期结果，stagnation 不
 能提前结束它；扫描结束那一刻计数器归零，组合阶段重新计时。`--no-cover-all-points`
-退回纯上限语义。
+退回主队列纯上限语义。独立抽查预算另计，见下节；退休摘除和 campaign 总预算仍可
+让部分单点未执行，扫描预算不保证所有计划实际命中。
 
 `--modelled-sites`（默认 `588,589,590,591`，即 `add_dirent_to_buf` / `ext4_rmdir` /
 `__ext4_unlink` / `ext4_rename` 里的 `ext4_mark_inode_dirty`）**只用于报告分类**：
@@ -150,10 +151,62 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 > 只出现在 modelled 计划上，但错误覆盖——Lane E 的准入信号——主要来自未建模出口。
 > 剪掉它们等于砍掉大部错误覆盖，且让"未建模出口能否产出缺陷"这个问题永远无解。
 
-组合计划的生成不再依赖"这一轮有没有新增覆盖"：每次 lane E 执行后都会把当前计划
-与每个可达候选点配对，追加到队尾。3 小时运行里 836 个计划只有 20 个是双点，正是
-因为旧逻辑只在 `novel` 时才扩展队列，而 631 次零产出注入永远不产生子计划——恰恰是
-"两个出口同时失败"这类缺陷最需要组合。
+### 双点生成与独立抽查
+
+当前实现只从**单点执行**扩展双点，不从双点继续扩展，也不要求本轮有新增错误覆盖。
+旧实现曾把当前计划与发现阶段的每个候选点配对；现在分为两种来源：
+
+- **`pair_evidence`**：读取本次单点执行的 `joint.jsonl`，保留全部 error-enter
+  事件及其 `order`。只有 round 完整、证据有效且唯一实际注入的 anchor 与单点计划
+  一致时，才选择 anchor **之后**仍满足 `eligible && allowed && supported` 的事件
+  作为 partner；按轨迹顺序生成、去重后追加到主队列。顺序依据是事件 `order`，
+  不是站点编号或计划排序；同一 call 内的后继也可入选。证据缺失或不一致时不生成
+  这类双点；双点执行时是否仍能全部命中，需要重新验证。
+- **`baseline_audit`**：在 discovery 候选列表中，收集位于 anchor 后面、未进入上述
+  合资格后继集合且未见过的候选对。记录排除原因 `not_eligible_after_anchor` 或
+  `invalid_pair_evidence`。主队列因预算、停滞或队列耗尽而结束后，按
+  `SHA256([seed, program_id, pair])` 排序确定性抽样，使用独立 `audit_queue` 执行。
+
+`pair_evidence` 使用主队列的扫描后预算 `--variants-per-program`，受
+`--switch-after`（以及启用时的 `--root-switch-after`）约束。
+`baseline_audit` 每个 program 最多执行 `--pair-audit-budget` 次，默认 **1**，
+`0` 关闭；它只增加 `audit_used`，不占 `variants`，也不更新主队列的停滞计数。
+所以主队列停止后仍有抽查机会，但两路都消耗 campaign 总执行次数和墙钟预算，
+总预算耗尽时不会保证抽查跑完。没有足够候选时也不会补足抽查次数。
+
+**抽查限制**：这是对已收集的“被证据筛掉的基线后继对”的有限抽样，不是全部候选对
+的穷举，也不覆盖仅因 `--combo-fanout` 截断的合资格 partner；未执行单点的 anchor
+也不会贡献抽查候选。抽查零 finding 不能证明筛选无漏报或被排除组合安全；
+确定性抽样也不保证注入路径逐轮稳定。
+
+历史上 3 小时运行里 836 个计划只有 20 个是双点，是因为当时只在 `novel` 时才扩展
+队列，631 次零产出注入没有子计划。这些历史数字不代表当前双点生成策略的表现。
+
+### 实际命中与来源指标
+
+`actual_hits` 是 `report.plans` 中 `status=injected` 的四元组与请求计划的交集，
+不使用 session 的注入总数推断某个点已命中。只有 `complete=true` 的 round 才给
+实际命中点增加 `pair_injections`、根因证据及退休计数；双点只命中一个点时，漏点
+不领根因、不累计退休次数。根因仍按 `(site_id, signature)` 记账，不能据此认定
+两个故障存在交互因果关系。
+
+`executions.jsonl` 记录 `source`、`parent_run`、生成原因、anchor/partner 顺序、
+`actual_hits`、`full_hit`、`success`、`new_signature` 和 `parent_signature_differs`。
+其累计 `sources` 与 `state.json` / `report.json` 的 `sources` 按
+`baseline`（空计划）、`single`、`pair_evidence`、`baseline_audit` 分组：
+
+| 指标 | 当前口径 |
+|---|---|
+| `executions` / `seconds` | 该来源执行次数 / 各次执行耗时之和 |
+| `full_hits` / `full_hit_rate` | 非空计划全部点实际命中的次数 / 该来源执行次数；不要求 round 完整 |
+| `successes` | 全部点命中且 `complete=true` 的次数，不表示发现缺陷 |
+| `successes_per_hour` | `3600 × successes / campaign 已用墙钟秒数`，不是除以该来源的 `seconds` |
+| `findings` | 该来源有 finding 的执行次数，不要求全命中或 round 完整 |
+| `new_signatures` | 首次记录的 campaign 全局缺陷签名数，不是来源内去重，也不等于新根因 |
+| `parent_signature_differences` | 与生成该双点的父单点执行签名不同的次数；出现或消失 finding 都算变化 |
+
+空计划的 `full_hit` / `success` 均为 false。签名指标不以成功注入为前提，父签名
+变化也不证明发现新缺陷；比较两种双点来源时应同时看命中率、成功次数、耗时和签名。
 
 ## 缺陷计数
 
@@ -187,7 +240,8 @@ new_edges = edges(本次) - edges(此前所有空计划执行)
 checker 和 e2fsck 都不说话，继续给它们预算只是把"162 findings/小时"这个数字做大。
 
 规则：某个 `(site_id, context)` 累计注入 `--pair-stale-after` 次仍没有产出过任何
-根因，就从所有 program 的计划队列里摘掉（`retire_pairs`）。**已经产出过根因的点
+根因，就从所有 program 的计划队列里摘掉对应的单点计划（`retire_pairs`），
+双点计划保留。计数只来自完整 round 的实际命中。**已经产出过根因的点
 永远不退休**——588 的第 4 个签名要到第 103 次注入才出现，一个"连续 N 次无新根因"
 的规则会把它连同另外 12 个根因一起杀掉。
 
@@ -208,6 +262,9 @@ stale_after  injections  kept  findings  sigs  roots_lost
 `stale_after=8` 时把注入砍到 25% 却**丢掉 13 个根因**。
 
 ### 组合扇出（`--combo-fanout`，默认 8）
+
+当前上限约束每次单点执行生成的 `pair_evidence` 子计划数，`0` 表示不限；
+不约束单点扫描，也不替代独立的 `--pair-audit-budget`。
 
 组合计划只占 9% 的执行（145/1,574）却产出 49% 的 finding（238/485），所以生成器
 留着；扇出上限只是防止单个点被无限配对。**它不约束单点扫描**：2026-11-30 那轮
@@ -506,6 +563,19 @@ python3 -u scripts/fuzz.py "$RUN" --duration-seconds 10800 --seed 11 \
   --confirm-findings 3 2>&1 | tee "$RUN.log"
 ```
 
+沿用用户原 3 小时配置（seed 11、10–20 calls、6 次组合、切换阈值 6、种子 sweep、
+每签名确认 3 次），仅增加 `--pair-audit-budget 1`；使用新目录运行：
+
+```sh
+RUN=results/fm-$(date +%Y%m%d-%H%M)
+python3 -u scripts/fuzz.py "$RUN" --duration-seconds 10800 \
+  --seed 11 --min-calls 10 --max-calls 20 \
+  --variants-per-program 6 --switch-after 6 --sweep-seeds --confirm-findings 3 \
+  --pair-audit-budget 1 2>&1 | tee "$RUN.log"
+```
+
+这是当前实现的运行示例，历史正式 campaign 的原命令与结果保持原样。
+
 打开 quota 路径（会改变 base sha256，跑前先做 A/B）：
 
 ```sh
@@ -563,23 +633,25 @@ seed 之后才开始；`test-reanalyze.py` 的最后一个用例在 `results/fm-
 `--confirm-findings N` 会在时间到**之后**再跑最多 `N × 缺陷签名数` 次重放，
 所以实际墙钟会比 `--duration-seconds` 长一点；不需要就把这个参数去掉。
 
-一个 program 的变体预算是 `可达单点计划数 + --variants-per-program`：前半段是单点
-扫描（每个可达错误点各一次），后半段是 `--variants-per-program` 次组合机会。所以
-`--variants-per-program` 现在是**扫描之后的组合预算**，不是总变体数。
+默认开启 `--cover-all-points` 时，一个 program 的主队列预算是
+`cover_target + --variants-per-program`：前半段是单点扫描，后半段是证据双点的组合
+机会；另加最多 `--pair-audit-budget` 次基线抽查。`--no-cover-all-points` 时主队列
+总上限就是 `--variants-per-program`，抽查仍独立计数。退休、队列耗尽、停滞和
+campaign 总预算都可能使实际执行少于这些上限。
 
-什么时候放弃这个 program 由 `--switch-after` 决定：连续这么多次变体没有新 error
-coverage 就换下一个。**建议显式传**，因为不传时它默认跟随
+什么时候停止主队列由 `--switch-after` 决定：扫描后连续这么多次变体没有新 error
+coverage 就转入独立抽查阶段。**建议显式传**，因为不传时它默认跟随
 `--variants-per-program`（`switch_after = --switch-after or max(3, variants_per_program)`），
 于是 `--variants-per-program 16` 会让阈值也变成 16，大 program 可能连占
-`15 次扫描 + 16 次组合 = 31` 次。启动日志会注明这个值是不是默认来的：
+`15 次扫描 + 16 次组合 = 31` 次主队列执行，再加独立抽查。启动日志会注明这个值是不是默认来的：
 
 ```
 switch_after=6 variants_per_program=6                        ← 显式传了
 switch_after=16 (default, follows variants-per-program) ...  ← 没传
 ```
 
-两者的关系是"取先到者"：`switch_after` 管什么时候放弃，`可达单点数 + variants`
-管最多能跑几次。
+两者在主队列中的关系是"取先到者"：`switch_after` 管什么时候停止，
+`cover_target + variants` 管最多能跑几次；都不占用或取消独立抽查预算。
 
 campaign 启动时会先校验 `config/sites.json` / `config/injection.json` /
 kernel 与 `build-binding.json` 的哈希一致，避免拿旧站点表跑新内核。
@@ -973,12 +1045,11 @@ confirmation 29 个签名里 28 个 3/3
   > 从 9 条手写正则改成"内核有哪个 `model_<name>_violations` 就保留哪个"的通用
   > 映射，只用手写别名把 `inode_bitmap|block_bitmap → bitmap`、`xattr_* → xattr`
   > 等合并成原来的家族；dmesg 里的 model 名也走同一张别名表。
-- **一个 program 的计划空间远大于变体预算**：单点计划现在保证全部跑完
-  （`cover_target`），但组合计划仍是超预算的——21 个候选点的 program 有 223 个
-  二元组合没试过。`report.json` 把剩余计划拆成 `untried_modelled`（含 modelled
-  站点，checker 必然看得到）和 `untried_unmodelled`（只能靠 e2fsck 兜底），
-  两者都会被按队列顺序尝试，拆分只是为了让人分清剩余预算花在 checker 视野内外。
-  组合探索的目标是覆盖该 program 的候选对，不是穷举。
+- **一个 program 的计划空间远大于变体预算**：`cover_target` 为单点扫描预留预算，
+  仍受退休和 campaign 总预算约束。历史上 21 个候选点的 program 有 223 个二元
+  组合没试过。当前只生成有后继轨迹证据的双点，另对被排除的基线后继对做有限抽查。
+  `report.json` 的 `untried_modelled` / `untried_unmodelled` 统计主队列中剩余计划，
+  不代表全部未探索候选对，也不包括独立抽查队列；不能据此推断组合覆盖完整。
 - **`trajectory_snapshot_discontinuity` 不是 harness 失败**：注入把文件系统停在
   一次更新的中间，区间两端的快照本来就该不一致，跨区间的 episode 也无法验证。
   只要同一轮还有 `confirmed_mismatch` / `object_postcondition_or_relation_mismatch` /

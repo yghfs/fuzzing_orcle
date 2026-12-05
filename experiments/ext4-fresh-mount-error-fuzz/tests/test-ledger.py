@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
+import io
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / 'scripts'))
@@ -30,6 +33,8 @@ def feedback(finding, signature, pairs, complete=True):
                 keys=frozenset(),
                 returns=frozenset(),
                 report=dict(session=dict(injected=len(pairs)), candidates=[],
+                            plans=[dict(zip(fuzz.KEYS, point), status='injected')
+                                   for point in pairs],
                             adaptation={}, invariant_violation_delta={},
                             kernel_diagnostics=[], before_snapshot_mismatches=0,
                             after_snapshot_mismatches=0),
@@ -43,6 +48,19 @@ def pair(site, context=1, call=0):
     return (call, site, 1, context)
 
 
+def event(point, order, **flags):
+    return dict(dict(zip(fuzz.KEYS, point)), order=order,
+                **dict(dict(eligible=True, allowed=True, supported=True), **flags))
+
+
+def trajectory(anchor, events, **evidence):
+    result = feedback(False, {}, [anchor])
+    result['pair_evidence'] = dict(
+        dict(valid=True, anchor=list(anchor), anchor_order=10, events=events),
+        **evidence)
+    return result
+
+
 def make_campaign(tmp, stale_after=12):
     args = argparse.Namespace(
         run=str(tmp), seed=1, port=1, uuid=fuzz.DEFAULT_UUID,
@@ -51,6 +69,7 @@ def make_campaign(tmp, stale_after=12):
         modelled_sites={588}, mutate_prob=0.0, min_calls=3, max_calls=24,
         length_mode='uniform', round_timeout=15, confirm_findings=0,
         pair_stale_after=stale_after, root_switch_after=0,
+        combo_fanout=8, pair_audit_budget=1,
         sweep_seeds=False, prefill=0, image_size=64, fs_blocks=0,
         mount_options='', features='')
     args.modelled_sites = {588}
@@ -159,15 +178,257 @@ def test_combo_fanout_bounds_pairs_not_sweep(tmp):
     # A single-point plan queues at most combo_fanout two-point children.
     prog.seen = set()
     prog.queue = collections.deque()
-    campaign.enqueue_combinations(prog, [tuple(prog.candidates[0][k] for k in fuzz.KEYS)])
+    points = [tuple(candidate[k] for k in fuzz.KEYS) for candidate in prog.candidates]
+    evidence = trajectory(points[0], [event(point, 11 + i)
+                                      for i, point in enumerate(points[1:])])
+    campaign.enqueue_combinations(prog, [points[0]], evidence)
     assert len(prog.queue) == 2, f'fanout not applied: {len(prog.queue)} pairs'
+    assert list(prog.queue) == [(points[0], points[1]), (points[0], points[2])]
+    assert not prog.audit_candidates
 
-    # A retired partner is never paired.
     prog.seen = set()
     prog.queue = collections.deque()
-    campaign.exhausted_pairs = {(100, 7)}
-    campaign.enqueue_combinations(prog, [tuple(prog.candidates[1][k] for k in fuzz.KEYS)])
-    assert all(fuzz.pair_key(point) != (100, 7) for plan in prog.queue for point in plan)
+    campaign.args.combo_fanout = 0
+    campaign.enqueue_combinations(prog, [points[0]], evidence)
+    assert len(prog.queue) == 9
+
+
+def test_trajectory_uses_new_points_and_event_order(tmp):
+    campaign = make_campaign(tmp)
+    anchor, before, same, after = pair(50, call=5), pair(60), pair(70), pair(10)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={},
+                       candidates=[dict(zip(fuzz.KEYS, anchor))])
+    events = [event(before, 9), event(same, 10), event(anchor, 11),
+              event(after, 12), event(after, 13)]
+    for index, flag in enumerate(('eligible', 'allowed', 'supported')):
+        events.append(event(pair(80 + index), 14 + index, **{flag: False}))
+    campaign.run_id = 7
+    campaign.enqueue_combinations(prog, [anchor], trajectory(anchor, events))
+    key = tuple(sorted((anchor, after)))
+    assert list(prog.queue) == [key], prog.queue
+    assert prog.plan_origins[key] == dict(
+        source='pair_evidence', parent_run=7, reason='eligible_after_anchor',
+        parent_signature=None, anchor=anchor, partner=after,
+        anchor_order=10, partner_order=12, orders_source='pair_evidence')
+    campaign.enqueue_combinations(prog, [anchor], trajectory(anchor, events))
+    assert list(prog.queue) == [key]
+    assert not prog.audit_candidates
+
+
+def test_trajectory_drift_goes_to_audit(tmp):
+    campaign = make_campaign(tmp)
+    anchor, partner, drifted = pair(50), pair(60), pair(60, context=2)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={},
+                       candidates=[dict(zip(fuzz.KEYS, p)) for p in (anchor, partner)])
+    campaign.enqueue_combinations(prog, [anchor], trajectory(
+        anchor, [event(partner, 8), event(drifted, 12)]))
+    assert list(prog.queue) == [(anchor, drifted)]
+    origin = prog.audit_candidates[(anchor, partner)]
+    assert origin['reason'] == 'not_eligible_after_anchor'
+    assert origin['partner_orders'] == [8]
+    assert (origin['baseline_anchor_index'], origin['baseline_partner_index']) == (0, 1)
+
+
+def test_invalid_evidence_never_generates_primary_pairs(tmp):
+    campaign = make_campaign(tmp)
+    anchor, partner = pair(50), pair(60)
+    for invalid in ('missing', 'invalid', 'incomplete', 'wrong_anchor'):
+        prog = fuzz.Program(ident=invalid, folder=tmp, meta={},
+                           candidates=[dict(zip(fuzz.KEYS, p)) for p in (anchor, partner)])
+        evidence = trajectory(anchor, [event(partner, 12)])
+        if invalid == 'missing':
+            evidence.pop('pair_evidence')
+        elif invalid == 'invalid':
+            evidence['pair_evidence']['valid'] = False
+        elif invalid == 'incomplete':
+            evidence['complete'] = False
+        else:
+            evidence['pair_evidence']['anchor'] = list(pair(51))
+        campaign.enqueue_combinations(prog, [anchor], evidence)
+        assert not prog.queue, invalid
+        assert not prog.seen, invalid
+        assert set(prog.audit_candidates) == {(anchor, partner)}, invalid
+        assert prog.audit_candidates[(anchor, partner)]['reason'] == 'invalid_pair_evidence'
+
+
+def test_pairs_never_expand_to_three_points(tmp):
+    campaign = make_campaign(tmp)
+    a, b, c = pair(1), pair(2), pair(3)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={})
+    for plan in ((), (a, b), (a, b, c)):
+        campaign.enqueue_combinations(prog, plan, trajectory(a, [event(c, 12)]))
+    assert not prog.queue and not prog.seen and not prog.audit_candidates
+    campaign.enqueue(prog, [(), (a, b, c), (a,), (a, b), (a, b)])
+    assert list(prog.queue) == [(a,), (a, b)]
+
+
+def test_ledger_charges_only_actual_requested_hits(tmp):
+    campaign = make_campaign(tmp, stale_after=1)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={})
+    a, b, unrelated = pair(50), pair(60), pair(70)
+    result = feedback(False, {}, [a, a, unrelated])
+    result['report']['plans'].extend([
+        dict(zip(fuzz.KEYS, b), status='not_reached'),
+        dict(site_id=60, status='injected'),
+        dict(zip(fuzz.KEYS, pair(60, context=2)), status='injected')])
+    assert campaign.actual_hits((a, b), result) == {a}
+    assert campaign.note_roots(prog, (a, b), result) == (0, {(50, 1)})
+    assert campaign.pair_injections == {(50, 1): 1}
+    assert campaign.pair_stale == {(50, 1): 1}
+    signature = dict(sources=['x'], models=['m'], e2fsck=[])
+    result.update(finding=True, signature=signature)
+    assert campaign.note_roots(prog, (a, b), result) == (1, set())
+    assert campaign.pair_roots == {(50, 1): 1}
+    assert {root[0] for root in campaign.root_seen} == {50}
+    result['report'].pop('plans')
+    assert campaign.note_roots(prog, (a, b), result) == (0, set())
+    assert campaign.pair_injections == {(50, 1): 2}
+
+
+def test_retirement_preserves_primary_and_audit_pairs(tmp):
+    campaign = make_campaign(tmp)
+    a, b = pair(50), pair(60)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={},
+                       queue=collections.deque([(a,), (b,), (a, b)]),
+                       audit_queue=collections.deque([(a, b)]), cover_target=2)
+    campaign.programs = [prog]
+    campaign.retire_pairs({(50, 1), (60, 1)})
+    assert list(prog.queue) == [(a, b)]
+    assert list(prog.audit_queue) == [(a, b)]
+    assert prog.cover_target == 2
+    assert campaign.dropped_plans == prog.dropped_exhausted == 2
+    prog.queue.clear()
+    campaign.enqueue(prog, [(a,), (a, b)])
+    assert list(prog.queue) == [(a, b)]
+    prog.queue.clear()
+    campaign.enqueue_combinations(prog, [a], trajectory(a, [event(b, 12)]))
+    assert list(prog.queue) == [(a, b)]
+
+
+def test_source_statistics_distinguish_hits_success_and_signatures(tmp):
+    campaign = make_campaign(tmp)
+    prog = fuzz.Program(ident='p', folder=tmp, meta={}, rounds=1)
+    a, b = pair(50), pair(60)
+    parent = dict(sources=['parent'], models=['m'], e2fsck=[])
+    changed = dict(sources=['child'], models=['m'], e2fsck=[])
+    key = (a, b)
+    cases = [
+        ('baseline', (), (), True, None, None),
+        ('single', (a,), (a,), True, parent, None),
+        ('pair_evidence', key, (a,), True, parent, parent),
+        ('pair_evidence', key, key, False, None, parent),
+        ('pair_evidence', key, key, True, changed, parent),
+        ('baseline_audit', key, key, True, changed, changed),
+    ]
+    for run, (source, plan, hits, complete, signature, parent_sig) in enumerate(cases, 1):
+        campaign.run_id = run
+        if len(plan) == 2:
+            prog.plan_origins[plan] = dict(
+                source=source, parent_run=2, reason='test',
+                parent_signature=fuzz.signature_key(parent_sig))
+        result = feedback(bool(signature), signature, hits, complete=complete)
+        result['seconds'] = 2.0
+        campaign.record(prog, plan, 'E' if plan else 'I', result, dict(novel=False))
+    rows = [json.loads(line) for line in (tmp / 'executions.jsonl').read_text().splitlines()]
+    assert [row['source'] for row in rows] == [case[0] for case in cases]
+    assert [row['full_hit'] for row in rows] == [False, True, False, True, True, True]
+    assert [row['success'] for row in rows] == [False, True, False, False, True, True]
+    assert [row['new_signature'] for row in rows] == [False, True, False, False, True, False]
+    assert [row['parent_signature_differs'] for row in rows] == [None, None, False, True, True, False]
+    assert rows[2]['actual_hits'] == [list(a)]
+    assert [row['sources']['pair_evidence']['executions'] for row in rows[2:]] == [1, 2, 3, 3]
+    stats = campaign.source_summary()
+    assert set(stats) == {'baseline', 'single', 'pair_evidence', 'baseline_audit'}
+    expected = dict(executions=3, full_hits=2, successes=1, seconds=6.0,
+                    findings=2, new_signatures=1, parent_signature_differences=2,
+                    full_hit_rate=2 / 3)
+    assert {key: stats['pair_evidence'][key] for key in expected} == expected
+    assert stats['pair_evidence']['successes_per_hour'] > 0
+    assert stats['baseline']['successes'] == 0
+    assert stats['baseline_audit']['new_signatures'] == 0
+    assert [finding['source'] for finding in campaign.findings] == [
+        'single', 'pair_evidence', 'pair_evidence', 'baseline_audit']
+
+
+def test_confirmation_preserves_final_source_rates(tmp):
+    campaign = make_campaign(tmp)
+    campaign.args.executions = 2
+    point = pair(50)
+    signature = dict(sources=['test'], models=['m'], e2fsck=[])
+    folder = tmp / 'program-0000'
+    folder.mkdir()
+    prog = fuzz.Program(ident=folder.name, folder=folder,
+                        meta=dict(call_count=1, method='test'))
+    campaign.programs = [prog]
+    clock = [100.0]
+    output = io.StringIO()
+
+    def execute(prog, plan, lane):
+        clock[0] += 3600.0 if campaign.elapsed is not None else 10.0
+        campaign.run_id += 1
+        round_dir = prog.folder / f'round-{prog.rounds:04d}'
+        round_dir.mkdir()
+        prog.rounds += 1
+        (round_dir / 'plan.json').write_text(json.dumps(plan))
+        result = feedback(bool(plan), signature, plan)
+        result['report']['candidates'] = [dict(zip(fuzz.KEYS, point))]
+        return result
+
+    with mock.patch.object(fuzz.time, 'monotonic', side_effect=lambda: clock[0]), \
+            mock.patch.object(fuzz, 'Campaign', return_value=campaign), \
+            mock.patch.object(fuzz, 'verify_binding'), \
+            mock.patch.object(campaign, 'boot'), \
+            mock.patch.object(campaign, 'shutdown'), \
+            mock.patch.object(campaign, 'new_program', return_value=prog), \
+            mock.patch.object(campaign, 'execute', side_effect=execute), \
+            mock.patch.object(sys, 'argv', ['fuzz.py', str(tmp), '--confirm-findings', '2']), \
+            contextlib.redirect_stdout(output):
+        assert fuzz.main() == 0
+        report = json.loads((tmp / 'report.json').read_text())
+        state = json.loads((tmp / 'state.json').read_text())
+        assert clock[0] == 7320.0
+        assert report['elapsed_seconds'] == campaign.elapsed == 20.0
+        assert state['sources'] == report['sources'] == campaign.source_summary()
+        assert state['sources']['single']['successes_per_hour'] == 180.0
+        assert report['confirmation'][0]['reproduced'] == 2
+        clock[0] += 3600.0
+        campaign.save_state()
+        assert json.loads((tmp / 'state.json').read_text())['sources'] == report['sources']
+    log = output.getvalue()
+    assert 'pair_audit_budget=1' in log
+    assert 'source=baseline' in log
+    assert 'source=single' in log
+    assert '"sources":' in log
+
+
+def test_pair_cli_rejects_negative_budgets(tmp):
+    for option in ('--combo-fanout', '--pair-audit-budget'):
+        error = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['fuzz.py', str(tmp), option, '-1']), \
+                mock.patch.object(fuzz, 'verify_binding') as verify, \
+                mock.patch.object(fuzz, 'Campaign') as campaign, \
+                contextlib.redirect_stderr(error):
+            try:
+                fuzz.main()
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError(f'{option} accepted a negative value')
+            verify.assert_not_called()
+            campaign.assert_not_called()
+        assert f'{option} must be non-negative' in error.getvalue()
+
+
+def test_pair_cli_accepts_zero_and_positive_budgets(tmp):
+    for value in ('0', '2'):
+        with mock.patch.object(sys, 'argv', [
+                'fuzz.py', str(tmp), '--combo-fanout', value,
+                '--pair-audit-budget', value, '--generate-only', '1']), \
+                mock.patch.object(fuzz, 'verify_binding'), \
+                mock.patch.object(fuzz, 'generate_only') as generate:
+            assert fuzz.main() == 0
+            args = generate.call_args.args[0]
+            assert args.combo_fanout == args.pair_audit_budget == int(value)
 
 
 def test_sweep_last_variant_does_not_seed_stagnation(tmp):
